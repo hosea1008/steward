@@ -1,6 +1,6 @@
 # Real robot tools
 
-The default export and `./provider` implement the workstation admission API used by the native `ego-real` profile. `./motion` registers `get_navigation_state`, `navigate_to_pose`, `move_for_duration`, `lift_move`, `wam_operate`, `arms_zero`, `record_arms_position`, `load_arms_position`, `clear_motion_fault`, `ego_state` and `body_stop` for the real console's native overlay. The model calls existing tools directly; registrations use the normal guarded tool pipeline and are disposed with their plugin.
+The default export and `./provider` implement the workstation admission API used by the native `ego-real` profile. `./motion` registers `get_navigation_state`, `navigate_to_pose`, `move_for_duration`, `lift_move`, `wam_operate`, `arms_zero`, `control_gripper`, `record_arms_position`, `list_arms_positions`, `load_arms_position`, `clear_motion_fault`, `ego_state` and `body_stop` for the real console's native overlay. The model calls existing tools directly; registrations use the normal guarded tool pipeline and are disposed with their plugin.
 
 The console overlay loads `./motion-provider` as the `ctx.ego` provider and `./motion` as its tool consumer. Only the provider receives `endpoint`, a private `token`, and `timeoutMs`; the tool plugin has no connection configuration. The provider exposes the optional `EgoMotion`, `EgoNavigation` and `EgoManipulation` interfaces declared in `@steward/dsh-ego`, plus cached `summary` and turn-scoped `stop`. It reuses the Ego HTTP client base, but Motion does not implement the base client's other Ego API endpoints. The overlay disables the workstation provider and tools and does not load the simulation bundle. A provider registration alone exposes no model tools.
 
@@ -29,9 +29,17 @@ Build with `pnpm --dir steward/dsh run build` from the repository root. The reco
 
 Task context is managed by the [console](../../../src/steward/ego/real/console/README.md#task-context-的保存和发送), not by individual tools. Each turn includes the saved snapshot as logged user data, including an explicit empty value after clearing it. Tool descriptions stay generic so the same tool can act on different operator-provided contexts.
 
+## 夹爪开闭
+
+`control_gripper` 经 `ctx.ego.manipulation.controlGripper` 调用 Motion 的 `/execute`，复用运动互斥、故障锁和独立 Piper worker。驱动 [gripper.py](../../../src/steward/ego/real/drivers/gripper.py) 只连接选中的侧，检查硬件状态，打开时先取得各侧最大行程，再向每个选中的夹爪发送一次 `GripperCtrl`。不切换控制模式，不发送关节、归零或双臂急停指令。取消只能阻止尚未发送的指令。失败保留软件故障和已知下发进度，不自动重试。参数和返回值见[控制台指南](../../../src/steward/ego/real/console/README.md#单独开闭夹爪)。
+
 ## 双臂姿态录制
 
 `record_arms_position` 通过 `ctx.ego.manipulation.recordArmsPosition` 和私有 `/record-arms-position` 路由进入 Motion。工具要求操作员给出名称和注释。运行时校验参数、协调取消并阻止并发运动，`drivers/arm_position.py` 被动接收两侧 CAN 反馈，完整采样后以不可覆盖的方式发布单帧 JSON。重名时返回失败，不自动改名。取消或断连不会删除已提交的记录。字段、单位和目录见[控制台指南](../../../src/steward/ego/real/console/README.md#录制双臂单帧姿态)。
+
+## 查询双臂姿态
+
+`list_arms_positions` 不接收参数，通过 `ctx.ego.manipulation.listArmsPositions` 和私有 `/list-arms-positions` 路由读取当前配置的已保存记录。查询与加载共用机器人、设备和轴参数校验。查询不走运动执行入口，不连接设备，也不修改上次动作结果和故障锁。字段和不完整列表的处理见[控制台指南](../../../src/steward/ego/real/console/README.md#查询双臂姿态)。
 
 ## 加载双臂姿态
 

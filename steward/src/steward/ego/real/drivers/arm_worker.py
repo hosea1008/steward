@@ -75,6 +75,9 @@ def run(request):
             if recovery:
                 from .arm_recovery import recover
                 result = recover(request['config']['arms'], check, feedback)
+            elif request['tool'] == 'control_gripper':
+                from .gripper import control
+                result = control(request['config']['arms'], args, resources, check, feedback)
             elif request['tool'] in ('arms_zero', 'load_arms_position'):
                 from piper_sdk import C_PiperInterface_V2
                 arms = []

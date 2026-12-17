@@ -58,6 +58,11 @@ function resultSummary(result, status) {
   if (status === 'failed' && typeof result === 'string') return result.split('\n')[0];
   if (result && typeof result === 'object') {
     if (result.error) return String(result.error);
+    if (result.state === 'succeeded' && Array.isArray(result.positions)) {
+      const names = result.positions.map(p => p.name).join('、');
+      return [names || t('noArmPositions'), result.warning].filter(Boolean).join(' · ');
+    }
+    if (result.state === 'succeeded' && result.commanded_sides && result.arrival_checked === false) return t('gripperCommanded');
     if (result.gripper_arrival_confirmed === false && result.warning) return String(result.warning);
     if (result.state === 'succeeded' && result.command_stream_complete) return t('timedMoveUnverified');
     if (result.state === 'succeeded' && result.task_success === 'unknown') return t('executionUnverified');
@@ -93,6 +98,8 @@ function renderTools(agent) {
   container.dataset.tools = signature;
   $('tool-count').textContent = names.length;
   const labels = {move_for_duration: ['toolTimedMove', 'toolTimedMoveDetail'], wam_operate: ['toolWam', 'toolWamDetail'], arms_zero: ['toolArmsZero', 'toolArmsZeroDetail'], navigate_to_pose: ['toolNavigate', 'toolNavigateDetail'], lift_move: ['toolLift', 'toolLiftDetail'],
+    control_gripper: ['toolGripper', 'toolGripperDetail'],
+    list_arms_positions: ['toolListArms', 'toolListArmsDetail'],
     record_arms_position: ['toolRecordArms', 'toolRecordArmsDetail'],
     load_arms_position: ['toolLoadArms', 'toolLoadArmsDetail'],
     clear_motion_fault: ['toolClearFault', 'toolClearFaultDetail'], get_navigation_state: ['toolNavigationState', 'toolNavigationStateDetail']};

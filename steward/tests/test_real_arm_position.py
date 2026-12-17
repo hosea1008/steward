@@ -156,3 +156,61 @@ def test_only_one_complete_fresh_sample_is_accepted(mode, monkeypatch):
         with pytest.raises(TimeoutError):
             pose.capture(devices, lambda: False)
     assert sorted(closed) == ['can_left', 'can_right']
+
+
+def test_list_saved_positions_reads_only_current_robot_metadata_and_recorded_axes(tmp_path, monkeypatch):
+    monkeypatch.setattr(pose, 'capture', fake_capture)
+    m = Motion(config(), lambda *a: None, enabled=False, positions_root=tmp_path)
+    try:
+        m.begin()
+        m._latch_fault({'error': 'retained'}, 'arms_zero')
+        m.last_result = {'state': 'failed'}
+        state = m.state()
+        assert 'list_arms_positions' in state['tools']
+        url = m.http.url + '/list-arms-positions'
+        request = {'token': m.token, 'arguments': {}}
+        with pytest.raises(HttpError) as unauthorized:
+            call('POST', url, dict(request, token='incorrect'))
+        assert unauthorized.value.status == 403
+        with pytest.raises(HttpError) as invalid:
+            call('POST', url, dict(request, arguments={'directory': '/tmp'}))
+        assert invalid.value.status == 400
+        assert call('POST', url, request) == {'state': 'succeeded', 'count': 0, 'positions': [], 'skipped': 0}
+        assert not m.positions_dir.exists()
+        for name in ('B', 'A'):
+            pose.record(m.config, m.positions_dir, dict(META, name=name), lambda: False)
+        monkeypatch.setattr(pose, 'capture', lambda *args: pytest.fail('listing must not access hardware'))
+        files = {p: p.read_bytes() for p in m.positions_dir.iterdir()}
+        result = call('POST', url, request)
+        assert result['count'] == 2 and result['skipped'] == 0
+        assert [p['name'] for p in result['positions']] == ['A', 'B']
+        assert result['positions'][0] == {
+            'name': 'A', 'comment': META['comment'], 'captured_at': '2026-12-17T00:00:00+00:00',
+            'arms': {'left': {'joint_angles_deg': [.001, .002, .003, .004, .005, .006], 'gripper_opening_mm': 34.567},
+                     'right': {'joint_angles_deg': [-.001, -.002, -.003, -.004, -.005, -.006], 'gripper_opening_mm': 0}},
+        }
+        assert {p: p.read_bytes() for p in m.positions_dir.iterdir()} == files
+        assert m.list_arms_positions({}, lambda: True)['state'] == 'failed'
+        assert m.state() == state
+    finally:
+        m.close()
+
+
+def test_list_reports_malformed_and_mismatched_records_without_exposing_other_robots(tmp_path, monkeypatch):
+    monkeypatch.setattr(pose, 'capture', fake_capture)
+    m = Motion(config(), lambda *a: None, positions_root=tmp_path)
+    try:
+        m.begin()
+        record = pose.record(m.config, m.positions_dir, META, lambda: False)
+        directory = m.positions_dir
+        (directory/'broken.json').write_text('{')
+        (directory/'wrong-name.json').write_text(json.dumps(record))
+        pose.position_path(directory, '其他').write_text(json.dumps(dict(record, robot_id='other', name='其他')))
+        (directory/'pending.tmp').write_text('partial')
+        result = m.list_arms_positions({})
+        assert result['count'] == 1 and result['skipped'] == 3 and result['warning']
+        assert result['positions'][0]['name'] == META['name']
+        assert '其他' not in str(result)
+        assert m.fault is None and m.last_result is None
+    finally:
+        m.close()

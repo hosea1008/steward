@@ -16,7 +16,7 @@ test('motion tools use a substitute Ego service and release their registrations'
     summary: record('summary'), stop: record('stop'),
     motion: { moveForDuration: record('timed-move'), navigateToPose: record('navigate'), moveLift: record('lift'), clearFault: record('clear') },
     navigation: { readState: record('navigation-state') },
-    manipulation: { operateWam: record('wam'), zeroArms: record('zero'), recordArmsPosition: record('pose'), loadArmsPosition: record('restore') },
+    manipulation: { controlGripper: record('gripper'), operateWam: record('wam'), zeroArms: record('zero'), recordArmsPosition: record('pose'), listArmsPositions: record('list'), loadArmsPosition: record('restore') },
   })
   ctx.provide('tools', { register(tool) {
     definitions.set(tool.name, tool)
@@ -24,7 +24,7 @@ test('motion tools use a substitute Ego service and release their registrations'
   } })
   try {
     await ctx.plugin(motionTools)
-    assert.deepEqual([...definitions.keys()].sort(), ['arms_zero', 'body_stop', 'clear_motion_fault', 'ego_state', 'get_navigation_state', 'lift_move', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'wam_operate'])
+    assert.deepEqual([...definitions.keys()].sort(), ['arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'wam_operate'])
     const nav = { x: 1, y: 2, heading_deg: 90, map_name: 'fixture', timeout_s: 20,
       position_tolerance_m: .05, heading_tolerance_deg: 2, linear_speed_m_s: .5, angular_speed_rad_s: .4 }
     const timed = { direction: 'backward', speed: .3, duration_s: 2 }
@@ -32,9 +32,10 @@ test('motion tools use a substitute Ego service and release their registrations'
     const wam = { prompt: 'fixture task', max_chunks: 2, timeout_s: 30 }
     const pose = { name: '准备', comment: '右臂靠近工作台' }
     const load = { name: '准备', speed_percent: 8, follow_gripper: false }
+    const grip = { side: 'both', action: 'close' }
     const zero = { timeout_s: 30 }
     const clear = { fault_id: 'fixture-fault', operator_confirmed_stopped: true, reason: 'operator inspected' }
-    for (const [name, args] of [['ego_state', {}], ['get_navigation_state', { timeout_s: 5 }], ['navigate_to_pose', nav], ['lift_move', lift], ['move_for_duration', timed], ['clear_motion_fault', clear], ['wam_operate', wam], ['arms_zero', zero], ['record_arms_position', pose], ['load_arms_position', load], ['body_stop', {}]]) {
+    for (const [name, args] of [['ego_state', {}], ['get_navigation_state', { timeout_s: 5 }], ['navigate_to_pose', nav], ['lift_move', lift], ['move_for_duration', timed], ['clear_motion_fault', clear], ['wam_operate', wam], ['arms_zero', zero], ['control_gripper', grip], ['record_arms_position', pose], ['list_arms_positions', {}], ['load_arms_position', load], ['body_stop', {}]]) {
       assert.deepEqual(await definitions.get(name).execute(args, { signal: controller.signal }), { state: 'succeeded' })
     }
     assert.deepEqual(calls, [
@@ -46,7 +47,9 @@ test('motion tools use a substitute Ego service and release their registrations'
       { name: 'clear', args: [clear, controller.signal] },
       { name: 'wam', args: [wam, controller.signal] },
       { name: 'zero', args: [zero, controller.signal] },
+      { name: 'gripper', args: [grip, controller.signal] },
       { name: 'pose', args: [pose, controller.signal] },
+      { name: 'list', args: [controller.signal] },
       { name: 'restore', args: [load, controller.signal] },
       { name: 'stop', args: [controller.signal] },
     ])
@@ -96,6 +99,7 @@ test('motion provider forwards credentials privately and closes an aborted reque
   await ctx.plugin(motionProvider, { endpoint: `http://127.0.0.1:${server.address().port}`,
     token: 'fixture-secret', timeoutMs: 5000 })
   assert.deepEqual(await ctx.ego.summary(), { mode: 'fake' })
+  assert.deepEqual(await ctx.ego.manipulation.listArmsPositions(), { mode: 'fake' })
   assert.deepEqual(await ctx.ego.stop(), { mode: 'fake' })
   const clear = { fault_id: 'fixture-fault', operator_confirmed_stopped: true, reason: 'operator inspected' }
   assert.deepEqual(await ctx.ego.motion.clearFault(clear), { mode: 'fake' })
@@ -109,6 +113,7 @@ test('motion provider forwards credentials privately and closes an aborted reque
   await disconnected
   assert.deepEqual(requests, [
     { path: '/state', body: { token: 'fixture-secret' } },
+    { path: '/list-arms-positions', body: { arguments: {}, token: 'fixture-secret' } },
     { path: '/stop', body: { token: 'fixture-secret' } },
     { path: '/clear-fault', body: { arguments: clear, token: 'fixture-secret' } },
     { path: '/navigation-state', body: { arguments: { timeout_s: 5 }, token: 'fixture-secret' } },
@@ -145,4 +150,16 @@ test('a provider missing pose capture cannot register a partial console tool set
 test('a provider without pose loading cannot register a partial console tool set', () => {
   assert.throws(() => motionTools.apply({ ego: { motion: {}, navigation: {}, manipulation: { recordArmsPosition() {} } },
     effect() { assert.fail('registered a tool') } }), /arm position loading support/)
+})
+
+test('a provider without pose listing cannot register a partial console tool set', () => {
+  const manipulation = { recordArmsPosition() {}, loadArmsPosition() {} }
+  assert.throws(() => motionTools.apply({ ego: { motion: {}, navigation: {}, manipulation },
+    effect() { assert.fail('registered a tool') } }), /arm position listing support/)
+})
+
+test('a provider without gripper control cannot register a partial console tool set', () => {
+  const manipulation = { recordArmsPosition() {}, loadArmsPosition() {}, listArmsPositions() {} }
+  assert.throws(() => motionTools.apply({ ego: { motion: {}, navigation: {}, manipulation },
+    effect() { assert.fail('registered a tool') } }), /gripper control support/)
 })

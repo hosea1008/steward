@@ -91,6 +91,12 @@ export interface WamOperateRequest {
   expected_execute_steps?: number
 }
 
+/** Binary gripper command, independent of arm joint targets. */
+export interface ControlGripperRequest {
+  side: 'left' | 'right' | 'both'
+  action: 'open' | 'close'
+}
+
 /** Joint zero opens grippers by default; false preserves their targets. */
 export interface ArmsZeroRequest {
   timeout_s: number
@@ -112,6 +118,17 @@ export interface LoadArmsPositionRequest {
 
 /** Optional real-arm capability, independent of simulated skills and prediction receipts. */
 export interface EgoManipulation {
+  /** Issue endpoint commands without waiting for gripper arrival.
+   * @param request - selected grippers and open or close action.
+   * @param signal - cancel remaining sends. Already issued commands may still take effect.
+   * @returns requested targets and commanded sides, without verifying grasp or release.
+   */
+  controlGripper(request: ControlGripperRequest, signal?: AbortSignal): Promise<JsonObject>
+  /** List stored poses for the selected robot without accessing devices.
+   * @param signal - cancels the directory read.
+   * @returns names, comments, capture times, joint angles in degrees and gripper widths in mm.
+   */
+  listArmsPositions(signal?: AbortSignal): Promise<JsonObject>
   /** Move both arms and optionally both grippers from fresh measured positions.
    * @param request - pose name, optional trajectory speed (1–200%, default 100%, controller capped at 100%) and gripper following (true).
    * @param signal - cancel interpolation and request an electronic stop.

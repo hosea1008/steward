@@ -28,7 +28,7 @@ def validate_arguments(tool, args):
         raise HttpError(400, '工具参数必须为对象')
     if tool == 'move_for_duration':
         return resolve_timed_move(args)
-    if tool in ('wam_operate', 'arms_zero', 'load_arms_position'):
+    if tool in ('wam_operate', 'arms_zero', 'control_gripper', 'load_arms_position'):
         return resolve_manipulation(tool, args)
     fields = ({'x', 'y', 'heading_deg', 'map_name', 'timeout_s', 'position_tolerance_m', 'heading_tolerance_deg',
                'linear_speed_m_s', 'angular_speed_rad_s'}
@@ -94,6 +94,8 @@ class Motion:
             ('POST', '/clear-fault'): lambda q, b: self._request(b, lambda: self.clear_fault(b.get('arguments'))),
             ('POST', '/navigation-state'): CancellableHandler(lambda q, b, gone: self._request(
                 b, lambda: self.read_navigation_state(b.get('arguments'), gone))),
+            ('POST', '/list-arms-positions'): CancellableHandler(lambda q, b, gone: self._request(
+                b, lambda: self.list_arms_positions(b.get('arguments'), gone))),
             ('POST', '/record-arms-position'): CancellableHandler(lambda q, b, gone: self._request(
                 b, lambda: self.record_arms_position(b.get('arguments'), gone))),
         }, name='real-motion').start()
@@ -117,13 +119,32 @@ class Motion:
                                'load_arms_default_percent': arm_restore.DEFAULT_SPEED_PERCENT,
                                'load_arms_max_percent': arm_restore.MAX_SPEED_PERCENT,
                                'lift_rpm': LiftController.MOTOR_RPM, 'lift_height_mm': [0, 750]},
-                    'tools': ['navigate_to_pose', 'lift_move', 'clear_motion_fault', 'get_navigation_state', 'wam_operate', 'arms_zero', 'record_arms_position', 'load_arms_position', 'move_for_duration'],
+                    'tools': ['navigate_to_pose', 'lift_move', 'clear_motion_fault', 'get_navigation_state', 'wam_operate', 'arms_zero', 'control_gripper', 'record_arms_position', 'list_arms_positions', 'load_arms_position', 'move_for_duration'],
                     'lift_home': 'explicit; encoder origin must be established after each motor power cycle'}
 
     def _latch_fault(self, fault, tool=None):
         """Assign a new fault identity under the runtime lock, rejecting stale recovery requests."""
         self.fault, self.fault_id = fault, secrets.token_urlsafe(12)
         self.fault_tool = tool
+
+    def list_arms_positions(self, args, peer_gone=lambda: False):
+        """Inspect the configured pose directory without device access or motion state changes."""
+        if args != {}:
+            raise HttpError(400, '查询姿态列表不接受参数')
+        with self.lock:
+            if self.closed or not self.accepting or self.cancel.is_set():
+                raise HttpError(409, '当前会话未接受姿态查询')
+        def cancelled():
+            return self.cancel.is_set() or peer_gone()
+        try:
+            if cancelled():
+                raise InterruptedError('姿态列表读取已取消')
+            result = arm_restore.list_positions(self.config, self.positions_dir, cancelled)
+        except OSError as exc:
+            result = {'state': 'failed', 'error': f'无法读取姿态列表：{exc}'}
+        self.emit('ERROR' if result.get('error') else 'WARNING' if result.get('warning') else 'INFO',
+                  'arms', '查询已保存双臂姿态', {k: v for k, v in result.items() if k != 'positions'})
+        return result
 
     def record_arms_position(self, args, peer_gone=lambda: False):
         """Serialize capture against motion without changing a retained fault or motion result."""
@@ -298,7 +319,7 @@ class Motion:
             elif tool == 'load_arms_position':
                 driver = self.arm_factory(self.config, cancelled)
                 result = driver.execute(tool, args, target=target)
-            elif tool in ('wam_operate', 'arms_zero'):
+            elif tool in ('wam_operate', 'arms_zero', 'control_gripper'):
                 driver = self.arm_factory(self.config, cancelled)
                 result = driver.execute(tool, args)
             else:

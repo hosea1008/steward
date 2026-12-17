@@ -44,7 +44,9 @@ PYTHONPATH=steward/src steward/.venv/bin/python -m steward.ego.real.console --ke
 | `move_for_duration` | `direction`、`duration_s`；可选 `speed` | 底盘按自身坐标系定时移动；默认速度 0.2，上限 0.5，到时发送零速度 |
 | `lift_move` | `action: "height"`、`height_mm`（整数 0–750）、`timeout_s`；或者 `action: "home"`、`timeout_s` | 固定 400 RPM；height 是绝对高度；home 真实向下运行至限位并归零，不能带 height_mm；不会自动 home |
 | `wam_operate` | `prompt`、`max_chunks`、`timeout_s`，其他通用参数可选 | 执行 WAM 双臂动作，不自动归零；详见下方部署说明 |
+| `control_gripper` | `side` 为 `left`、`right` 或 `both`，`action` 为 `open` 或 `close`，均必填 | 单独开闭选中的夹爪，不移动关节，不等待开合到位 |
 | `record_arms_position` | `name`、`comment`（均必填） | 仅采集并保存一组双臂姿态，同名报错，不覆盖 |
+| `list_arms_positions` | 无 | 查询当前真机已保存的姿态及录制参数，不连接设备 |
 | `load_arms_position` | `name` 必填，`speed_percent` 和 `follow_gripper` 可选 | 双臂从实测位置同步插值到已录姿态，夹爪默认跟随，插值速度默认 100，接受 1–200 的整数 |
 | `arms_zero` | `timeout_s`、`open_grippers` | 双臂关节归零；`open_grippers` 可省略，默认 true 张开夹爪，不重复询问；false 保留夹爪目标 |
 | `clear_motion_fault` | `fault_id`、`operator_confirmed_stopped: true`、`reason` | 现场检查后清除当前软件故障锁定；不发送设备指令，不归零、不重试 |
@@ -65,6 +67,12 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 `get_navigation_state` 经 `ctx.ego.navigation.readState` 调用独立只读连接，参考 NAVIS 的 `get_position` / `get_nav_status` 订阅 `/agx_smach_state`，同时读取 `/run_management/global_status`。`pose.x/y` 单位为米，`pose.heading_deg` 相对地图 +X、单位为度；`pose_valid=false` 时不能把坐标作为可靠定位。`scheduler_status` 和 `navigation_status.status` 分别保留两个状态层，`task.name` 使用列表任务的 `btName`，`progress_percent` 为设备报告的进度。`received_at_unix_s` 为各话题在本机的接收时间，不是传感器采集时间，两路数据不保证同一时刻。连接和认证另有短超时，`timeout_s` 限制等待反馈的时间；数据缺失或异常明确报失败，不返回伪造的零坐标。软件故障、禁用运动及运动进行中均可读取；读取失败不改变运动故障和最近动作结果，取消读取只释放读取连接。可在操作员对话中输入“读取底盘当前位置、朝向和导航状态，不要移动”。
 
+## 单独开闭夹爪
+
+可以说“打开左夹爪”“闭合右夹爪”或“两个夹爪都打开”。打开时以各侧设备报告的最大行程为目标，闭合时以 0 为目标。夹爪力矩参数沿用归零时的设置。指令可能释放持物或夹住物体。工具不发送关节运动、模式切换或双臂使能指令。
+
+`state=succeeded` 仅表示选中的夹爪指令已下发。`commanded_sides` 列出下发侧，`gripper_targets_um` 是目标开度（微米）。工具不校验实际开度，`arrival_checked=false`，不能据此确认已夹住或释放。双侧指令依次发送，中途失败或取消可能只执行了其中一侧。此时请检查现场和返回详情，不要自动重发。
+
 ## 录制双臂单帧姿态
 
 在操作员对话中说“录制双臂姿态”，Agent 会询问缺少的名称和注释。也可以直接说“录制双臂姿态，名称为取料准备，注释为右臂位于料箱上方”。工具在两项齐全后采样一次，不录制轨迹。名称为 1–128 个字符，注释为 1–2000 个字符。名称去除首尾空白并进行 Unicode NFC 规范化后，在同一机器人配置下必须唯一。重名时请换名，原文件保留。
@@ -72,6 +80,12 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 记录位于 `steward/var/arm-positions/<配置 ID>/<名称的 SHA-256>.json`。工具返回详情包含文件路径与完整记录。文件内保存名称、注释、配置 ID、型号、UTC 采样时间以及左右臂设备名。每侧 `joint_angles_mdeg` 按 J1–J6 排列，单位为千分之一度，`gripper_opening_um` 为夹爪实测开合度，单位为微米。加载姿态使用这两项。另存同序的 `motors` 原始位置、速度、电流及夹爪的力矩和状态反馈，供排查用。
 
 驱动只接收 Piper V2 的 SocketCAN 广播，不使能、不下发控制命令。两侧共 20 条报文组成一帧姿态，`sample_span_ns` 是最早与最晚报文的内核接收时间差，最多 50 毫秒。3 秒内未收到完整且新鲜的一组反馈时不保存。禁用运动或已有软件故障时仍可录制。录制期间控制台拒绝并发运动，失败不会修改运动故障或上次动作结果。
+
+## 查询双臂姿态
+
+可以问“列出已录制的双臂姿态”或“测试姿态的右夹爪开度是多少”。Agent 调用 `list_arms_positions` 读取当前配置的姿态文件，按名称排序。结果中的 `positions` 每条包含名称 `name`、注释 `comment`、录制时间 `captured_at` 和左右臂 `arms.left`、`arms.right`。各侧的 `joint_angles_deg` 按 J1–J6 排列，单位为度，`gripper_opening_mm` 为夹爪开度，单位为毫米。数值来自录制时的单帧反馈。只读查询不会触发加载，即使运动禁用或有软件故障也能查询。
+
+`count` 表示可读记录数。没有记录时返回空列表。文件损坏、不可读或与当前配置不匹配时，工具保留其余有效记录并返回 `skipped` 和 `warning`。查询失败或结果不完整时，不能断言某个姿态不存在。加载前按完整名称核对，不能用相似名称自动替代。
 
 ## 加载双臂姿态
 

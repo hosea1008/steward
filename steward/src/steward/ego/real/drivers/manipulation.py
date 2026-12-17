@@ -10,7 +10,7 @@ import tempfile
 import time
 
 from steward.net import HttpError
-from . import arm_restore
+from . import arm_restore, gripper
 
 WAM_SPEED_PERCENT = 25
 
@@ -24,6 +24,8 @@ WAM_DEFAULTS = dict(control_mode='movej', action_dt=.02, model_fps=30., wait_tol
 
 def execution_timeout(tool, args):
     """Allow a full-range interpolation even at the minimum speed."""
+    if tool == 'control_gripper':
+        return 10
     if tool == 'enable_arms':
         return 18
     return 600 if tool == 'load_arms_position' else args['timeout_s']
@@ -31,6 +33,8 @@ def execution_timeout(tool, args):
 
 def resolve(tool, args):
     """Validate model input before process/device creation; prompt and chunk budget are mandatory."""
+    if tool == 'control_gripper':
+        return gripper.resolve(args)
     if tool == 'load_arms_position':
         return arm_restore.resolve(args)
     fields = ({'prompt', 'max_chunks', 'timeout_s', 'expected_execute_steps'} | WAM_DEFAULTS.keys()

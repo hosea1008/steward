@@ -1,6 +1,8 @@
-"""Load a single recorded Piper pose and coordinate all fourteen position targets."""
+"""Inspect saved Piper poses and coordinate all fourteen position targets."""
+from datetime import datetime
 import json
 import math
+import os
 import time
 
 from steward.net import HttpError
@@ -51,23 +53,68 @@ def vector(feedback, follow_gripper=True):
     return [*joints, feedback.get('gripper_opening_um')] if follow_gripper else joints
 
 
+def _target(config, entry, name, follow_gripper):
+    """Use the same robot identity, device and axis checks for listing and loading."""
+    if (not isinstance(entry, dict) or type(entry.get('version')) is not int or entry['version'] != 1
+            or entry.get('name') != name or entry.get('robot_id') != config['id']
+            or entry.get('model') != config['model'] or not isinstance(entry.get('arms'), dict)):
+        raise ValueError('版本、名称或机器人配置不匹配')
+    devices = {a['id']: a['device'] for a in config['arms']}
+    target = {}
+    for side in SIDES:
+        data = entry['arms'].get(side)
+        if not isinstance(data, dict) or data.get('device') != devices[side]:
+            raise ValueError(f'{side} 机械臂缺失或设备不匹配')
+        target[side] = vector(data, follow_gripper)
+        bounded(target[side], 100000 if follow_gripper else None)
+    return target
+
+
+def list_positions(config, directory, cancelled):
+    """Read committed poses for one robot. Values reflect the original snapshot, not clamped commands."""
+    positions = []
+    skipped = 0
+    try:
+        files = os.scandir(directory)
+    except FileNotFoundError:
+        return {'state': 'succeeded', 'count': 0, 'positions': [], 'skipped': 0}
+    with files:
+        for file in files:
+            if cancelled():
+                raise InterruptedError('姿态列表读取已取消')
+            if not file.name.endswith('.json'):
+                continue
+            try:
+                if not file.is_file(follow_symlinks=False):
+                    raise ValueError('无效的姿态文件')
+                with open(file.path, encoding='utf-8') as stream:
+                    entry = json.load(stream)
+                if not isinstance(entry, dict) or not isinstance(entry.get('captured_at'), str):
+                    raise ValueError('缺少录制时间')
+                datetime.fromisoformat(entry['captured_at'])
+                meta = arm_position.resolve({'name': entry.get('name'), 'comment': entry.get('comment')})
+                if arm_position.position_path(directory, meta['name']).name != file.name:
+                    raise ValueError('姿态名称与文件不匹配')
+                target = _target(config, entry, meta['name'], True)
+            except (OSError, ValueError, HttpError):
+                skipped += 1
+                continue
+            arms = {side: {'joint_angles_deg': [value / 1000 for value in values[:6]],
+                           'gripper_opening_mm': values[6] / 1000}
+                    for side, values in target.items()}
+            positions.append({**meta, 'captured_at': entry['captured_at'], 'arms': arms})
+    positions.sort(key=lambda pose: pose['name'])
+    result = {'state': 'succeeded', 'count': len(positions), 'positions': positions, 'skipped': skipped}
+    if skipped:
+        result['warning'] = f'跳过 {skipped} 条不可读、损坏或与当前配置不匹配的姿态，列表可能不完整'
+    return result
+
+
 def load(config, directory, name, follow_gripper=True):
     """Resolve the name once before motion admission. Ignore recorded currents and speeds."""
     try:
         entry = json.loads(arm_position.position_path(directory, name).read_text(encoding='utf-8'))
-        if (not isinstance(entry, dict) or type(entry.get('version')) is not int or entry['version'] != 1
-                or entry.get('name') != name or entry.get('robot_id') != config['id']
-                or entry.get('model') != config['model'] or not isinstance(entry.get('arms'), dict)):
-            raise ValueError('版本、名称或机器人配置不匹配')
-        devices = {a['id']: a['device'] for a in config['arms']}
-        target = {}
-        for side in SIDES:
-            data = entry['arms'].get(side)
-            if not isinstance(data, dict) or data.get('device') != devices[side]:
-                raise ValueError(f'{side} 机械臂缺失或设备不匹配')
-            target[side] = vector(data, follow_gripper)
-            bounded(target[side], 100000 if follow_gripper else None)
-        return target
+        return _target(config, entry, name, follow_gripper)
     except FileNotFoundError as exc:
         raise HttpError(404, f'未找到双臂姿态“{name}”') from exc
     except (OSError, ValueError) as exc:
