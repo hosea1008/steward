@@ -1,0 +1,166 @@
+"""Load a single recorded Piper pose and coordinate all fourteen position targets."""
+import json
+import math
+import time
+
+from steward.net import HttpError
+from . import arm_position
+from .arm_zero import enable_arms, gripper_limits
+
+DEFAULT_SPEED_PERCENT = 100
+MAX_SPEED_PERCENT = 200
+# Piper V2 ModeCtrl (0x151) accepts at most 100, independently of trajectory timing.
+PIPER_MAX_SPEED_PERCENT = 100
+PERIOD = .02
+# Piper V2 JointCtrl limits, in J1–J6 order and thousandths of a degree.
+JOINT_LIMITS = ((-150000, 150000), (0, 180000), (-170000, 0),
+                (-100000, 100000), (-70000, 70000), (-120000, 120000))
+SIDES = ('left', 'right')
+
+
+def resolve(args):
+    if not isinstance(args, dict) or args.keys() - {'name', 'speed_percent', 'follow_gripper'}:
+        raise HttpError(400, '加载姿态仅接受 name、speed_percent 和 follow_gripper')
+    follow = args.get('follow_gripper', True)
+    if type(follow) is not bool:
+        raise HttpError(400, 'follow_gripper 必须为布尔值')
+    speed = args.get('speed_percent', DEFAULT_SPEED_PERCENT)
+    if type(speed) is not int or not 1 <= speed <= MAX_SPEED_PERCENT:
+        raise HttpError(400, f'speed_percent 必须是 1–{MAX_SPEED_PERCENT} 的整数')
+    return {'name': arm_position.resolve_name(args.get('name')), 'speed_percent': speed, 'follow_gripper': follow}
+
+
+def bounded(values, maximum):
+    """Feedback may cross a mechanical endpoint by up to the arrival tolerance."""
+    ranges = JOINT_LIMITS if maximum is None else (*JOINT_LIMITS, (0, maximum))
+    if not isinstance(values, list) or len(values) != len(ranges) or any(type(v) is not int for v in values):
+        raise ValueError('每臂必须有 6 个整数关节角，跟随夹爪时还需整数开度')
+    result = []
+    for i, (value, (low, high)) in enumerate(zip(values, ranges)):
+        target = min(high, max(low, value))
+        if abs(target - value) > 1000:
+            raise ValueError(f'{"J" + str(i+1) if i < 6 else "夹爪"}超出行程范围')
+        result.append(target)
+    return result
+
+
+def vector(feedback, follow_gripper=True):
+    joints = feedback.get('joint_angles_mdeg')
+    if not isinstance(joints, list):
+        raise ValueError('缺少关节角度')
+    return [*joints, feedback.get('gripper_opening_um')] if follow_gripper else joints
+
+
+def load(config, directory, name, follow_gripper=True):
+    """Resolve the name once before motion admission. Ignore recorded currents and speeds."""
+    try:
+        entry = json.loads(arm_position.position_path(directory, name).read_text(encoding='utf-8'))
+        if (not isinstance(entry, dict) or type(entry.get('version')) is not int or entry['version'] != 1
+                or entry.get('name') != name or entry.get('robot_id') != config['id']
+                or entry.get('model') != config['model'] or not isinstance(entry.get('arms'), dict)):
+            raise ValueError('版本、名称或机器人配置不匹配')
+        devices = {a['id']: a['device'] for a in config['arms']}
+        target = {}
+        for side in SIDES:
+            data = entry['arms'].get(side)
+            if not isinstance(data, dict) or data.get('device') != devices[side]:
+                raise ValueError(f'{side} 机械臂缺失或设备不匹配')
+            target[side] = vector(data, follow_gripper)
+            bounded(target[side], 100000 if follow_gripper else None)
+        return target
+    except FileNotFoundError as exc:
+        raise HttpError(404, f'未找到双臂姿态“{name}”') from exc
+    except (OSError, ValueError) as exc:
+        raise HttpError(400, f'无法加载姿态“{name}”：{exc}') from exc
+
+
+def trajectory(start, goal, speed):
+    """One quintic progress curve, with zero endpoint velocity and acceleration."""
+    # Peak derivative is 1.875. Each percentage point allows 1 deg/s or 1 mm/s.
+    distance = max(abs(b-a) for side in SIDES for a, b in zip(start[side], goal[side]))
+    steps = math.ceil(max(1., 1.875 * distance / (1000 * speed)) / PERIOD)
+    for i in range(steps+1):
+        t = i / steps
+        progress = t**3 * (10 + t * (-15 + 6*t))
+        yield {side: [round(a + (b-a)*progress) for a, b in zip(start[side], goal[side])]
+               for side in SIDES}
+
+
+def measured(arms, stream, check, follow_gripper):
+    """Require fresh feedback for the controlled axes on both buses."""
+    snapshot = arm_position.read_snapshot(stream, check, .15)
+    values = {}
+    for side, arm in arms:
+        status = arm.GetArmStatus()
+        if not abs(time.time() - status.time_stamp) <= .25:
+            raise RuntimeError(f'{side} 机械臂状态过期')
+        data = snapshot['arms'][side]
+        if status.arm_status.arm_status or status.arm_status.err_code or (follow_gripper and data['gripper_status'] & 0x3F):
+            raise RuntimeError(f'{side} 机械臂或夹爪报告故障')
+        values[side] = vector(data, follow_gripper)
+    return values
+
+
+def errors(values, reference):
+    joints, grips = {}, {}
+    for side in SIDES:
+        delta = [abs(x-y) for x, y in zip(values[side], reference[side])]
+        joints[side] = max(delta[:6])
+        if len(delta) == 7:
+            grips[side] = delta[6]
+    return joints, grips
+
+
+def restore(arms, devices, target, args, check):
+    """Issue one common waypoint per tick. Never skip ahead after a delayed tick."""
+    follow = args['follow_gripper']
+    limits = gripper_limits(arms, check) if follow else {}
+    goal = {side: bounded(target[side], limits.get(side)) for side in SIDES}
+    speed = args['speed_percent']
+    controller_speed = min(speed, PIPER_MAX_SPEED_PERCENT)
+    with arm_position.feedback_stream(devices, include_gripper=follow) as stream:
+        measured(arms, stream, check, follow)
+        enable_arms(arms, check)
+        current = measured(arms, stream, check, follow)
+        start = {side: bounded(current[side], limits.get(side)) for side in SIDES}
+        for _, arm in arms:
+            check()
+            arm.ModeCtrl(0x01, 0x01, controller_speed, 0x00)
+        for waypoint in trajectory(start, goal, speed):
+            check()
+            tick = time.monotonic()
+            for side, arm in arms:
+                check()
+                arm.JointCtrl(*waypoint[side][:6])
+                if follow:
+                    arm.GripperCtrl(waypoint[side][6], 1000, 0x01, 0)
+            current = measured(arms, stream, check, follow)
+            joints, _ = errors(current, waypoint)
+            if max(joints.values()) > 5000:
+                raise RuntimeError(f'双臂关节跟踪偏差过大，关节 mdeg={joints}')
+            time.sleep(max(0., PERIOD - (time.monotonic() - tick)))
+        stable = 0
+        deadline = time.monotonic() + 5
+        while stable < 5:
+            check()
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f'未确认双臂关节到位，关节误差 mdeg={joints}')
+            time.sleep(PERIOD)
+            current = measured(arms, stream, check, follow)
+            joints, grips = errors(current, target)
+            stable = stable + 1 if max(joints.values()) <= 1000 else 0
+        result = {'state': 'succeeded', 'name': args['name'], 'speed_percent': speed,
+                  'controller_speed_percent': controller_speed,
+                  'follow_gripper': follow, 'arrival_confirmed': True, 'joint_error_mdeg': joints,
+                  'limit_adjustments': {side: {'recorded': target[side], 'commanded': goal[side]}
+                                        for side in SIDES if target[side] != goal[side]}}
+        if follow:
+            # Opening error is advisory. A held object can prevent full closure.
+            result.update(gripper_error_um=grips, gripper_arrival_confirmed=max(grips.values()) <= 1000,
+                          gripper_target_um={s: target[s][6] for s in SIDES},
+                          gripper_measured_um={s: current[s][6] for s in SIDES})
+            if not result['gripper_arrival_confirmed']:
+                deviations = [f'{label}夹爪误差 {grips[s]/1000:g} mm'
+                              for s, label in [('left', '左'), ('right', '右')] if grips[s] > 1000]
+                result['warning'] = '双臂关节已到位，夹爪未到位。' + '，'.join(deviations)
+        return result

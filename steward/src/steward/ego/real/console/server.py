@@ -27,6 +27,14 @@ def make_server(console: Console, port: int = 8400, host: str = '0.0.0.0') -> Js
         return Binary(console.frame(query.get('id', ''), number(query, 'generation')),
                       'image/jpeg', {'Cache-Control': 'no-store'})
 
+    def enable_arms(query, body):
+        if (not isinstance(body, dict) or body.keys() != {'generation', 'nonce', 'fault_id'}
+                or type(body['generation']) is not int or not isinstance(body['nonce'], str)
+                or not body['nonce'].isascii()
+                or (body['fault_id'] is not None and not isinstance(body['fault_id'], str))):
+            raise HttpError(400, '无效的双臂使能请求')
+        return console.enable_arms(body['generation'], body['nonce'], body['fault_id'])
+
     def chat(query, body):
         if not isinstance(body, dict) or not isinstance(body.get('text'), str) or len(body['text']) > 32000:
             raise HttpError(400, '消息必须是最多 32000 字符的文本')
@@ -64,6 +72,7 @@ def make_server(console: Console, port: int = 8400, host: str = '0.0.0.0') -> Js
         ('POST', '/api/connect'): load,
         ('POST', '/api/disconnect'): lambda q, b: console.unload(),
         ('GET', '/api/camera/frame'): frame,
+        ('POST', '/api/arms/enable'): enable_arms,
         ('POST', '/api/chat'): chat,
         ('POST', '/api/chat/stop'): lambda q, b: console.stop_agent(),
         ('POST', '/api/chat/new'): new_session,

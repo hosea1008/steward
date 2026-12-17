@@ -25,6 +25,25 @@ export function apply(ctx: Context): void {
   if (!navigation) throw new Error('real console tools require a ctx.ego provider with navigation telemetry support')
   const manipulation = ego.manipulation
   if (!manipulation) throw new Error('real console tools require a ctx.ego provider with manipulation support')
+  if (!manipulation.recordArmsPosition) throw new Error('real console tools require arm position recording support')
+  if (!manipulation.loadArmsPosition) throw new Error('real console tools require arm position loading support')
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'load_arms_position',
+    description: 'Physically move both arms to a named pose saved by record_arms_position for this robot. Use only for an explicit request to restore or load a pose. Interpolate from current measurements without zeroing. Grippers follow by default and may release or grasp objects. Joint-space interpolation has no collision planning. Ask only for a missing name. Require state=succeeded and arrival_confirmed=true for joint arrival. If gripper_arrival_confirmed=false, report the warning without retrying or stopping the arms. Never infer grasp success from joint arrival.',
+    parameters: {
+      name: { type: 'string', required: true, description: 'Exact recorded pose name, 1–128 characters. Never guess or substitute a different pose.' },
+      speed_percent: { type: 'number', description: 'Integer 1–200, default 100. Sets the trajectory rate limit in degrees/s for joints and mm/s for grippers. The Piper controller speed is capped at 100%. Values over 100 affect only interpolation. Minimum trajectory duration is one second.' },
+      follow_gripper: { type: 'boolean', description: 'Default true follows the recorded openings of both grippers. Set false for joints only, keep grippers unchanged, 夹爪不动 or 只动关节. Do not ask when omitted.' },
+    }, output, execute: async (args, exec) => json(await manipulation.loadArmsPosition(args, exec.signal)),
+  })))
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'record_arms_position',
+    description: 'Record the current measured pose of both real arms on disk. Ask the operator for any missing pose name and comment together BEFORE calling. Never invent either value. No movement, enabling, zeroing or gripper commands. Each side records six joint angles in millidegrees, six motor reports and gripper opening in micrometers. A duplicate name fails without overwriting. Ask for a new name instead of renaming or retrying automatically. Report the saved name only on state=succeeded.',
+    parameters: {
+      name: { type: 'string', required: true, description: 'Unique operator-supplied pose name for this robot, 1–128 characters.' },
+      comment: { type: 'string', required: true, description: 'Operator-supplied pose annotation, 1–2000 characters.' },
+    }, output, execute: async (args, exec) => json(await manipulation.recordArmsPosition(args, exec.signal)),
+  })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'get_navigation_state',
     description: 'Read current chassis navigation feedback from the device, unlike cached ego_state. Returns absolute map x/y in meters, heading_deg from map +X, map name, localization validity, scheduler and navigation status, task identity and progress. Read-only: no movement, stop, reset or fault clearance. Available with a software fault or motion disabled. Require state=succeeded and pose_valid=true before using coordinates; reading successfully does not prove physical rest or navigation success. Receive timestamps are host times; the two topics are not an atomic sensor snapshot.',
@@ -104,10 +123,10 @@ export function apply(ctx: Context): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'arms_zero',
-    description: 'Move both real Piper arms to zero joint angles at fixed 10% speed. open_grippers defaults to true and opens both grippers to device-reported maximum travel and RELEASES held objects; false leaves gripper targets unchanged. A zeroing command includes opening the grippers by default; do not ask whether to open them. Explicit open_grippers=false preserves their targets. An explicit zeroing command authorizes the motion after operator site observation; do not routinely ask for clearance again. No lift movement or automatic hardware fault reset. Success requires five fresh samples within 1 degree and, when opening, 1 mm. Failure/cancellation attempts electronic stop and latches a fault; software fault clearance does not reset device emergency stop.',
+    description: 'Move both real Piper arms to zero joint angles at fixed 10% speed. open_grippers defaults to true and commands maximum opening on each gripper and can release held objects; false leaves gripper targets unchanged. A zeroing command includes opening the grippers by default; do not ask whether to open them. Explicit open_grippers=false preserves their targets. An explicit zeroing command authorizes the motion after operator site observation; do not routinely ask for clearance again. No lift movement or automatic hardware fault reset. Success requires five fresh consecutive readings of all joints within 1 degree. When opening, check gripper_arrival_confirmed separately. An opening error over 10 mm only gives a warning. Report it without retrying or stopping. Do not infer object release from joint arrival. During motion, failure or cancellation requests electronic stop and latches a fault, which can allow the arms to drop. Clearing a software fault does not reset device emergency stop.',
     parameters: {
       timeout_s: { type: 'number', required: true, description: 'Whole operation timeout, 0.1–600 seconds; normally 30 seconds.' },
-      open_grippers: { type: 'boolean', description: 'Default true: open and release held objects. Omit or use true for ordinary zeroing; use false only to preserve current gripper targets. Do not ask for this optional parameter.' },
+      open_grippers: { type: 'boolean', description: 'Default true: command full opening, which may release held objects. Omit or use true for ordinary zeroing; use false only to preserve current gripper targets. Do not ask for this optional parameter.' },
     }, output, execute: async (args, exec) => json(await manipulation.zeroArms(args, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({

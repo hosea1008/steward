@@ -2,7 +2,7 @@
   "toolDefinitions": [
     {
       "name": "arms_zero",
-      "description": "Move both real Piper arms to zero joint angles at fixed 10% speed. open_grippers defaults to true and opens both grippers to device-reported maximum travel and RELEASES held objects; false leaves gripper targets unchanged. A zeroing command includes opening the grippers by default; do not ask whether to open them. Explicit open_grippers=false preserves their targets. An explicit zeroing command authorizes the motion after operator site observation; do not routinely ask for clearance again. No lift movement or automatic hardware fault reset. Success requires five fresh samples within 1 degree and, when opening, 1 mm. Failure/cancellation attempts electronic stop and latches a fault; software fault clearance does not reset device emergency stop.",
+      "description": "Move both real Piper arms to zero joint angles at fixed 10% speed. open_grippers defaults to true and commands maximum opening on each gripper and can release held objects; false leaves gripper targets unchanged. A zeroing command includes opening the grippers by default; do not ask whether to open them. Explicit open_grippers=false preserves their targets. An explicit zeroing command authorizes the motion after operator site observation; do not routinely ask for clearance again. No lift movement or automatic hardware fault reset. Success requires five fresh consecutive readings of all joints within 1 degree. When opening, check gripper_arrival_confirmed separately. An opening error over 10 mm only gives a warning. Report it without retrying or stopping. Do not infer object release from joint arrival. During motion, failure or cancellation requests electronic stop and latches a fault, which can allow the arms to drop. Clearing a software fault does not reset device emergency stop.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -12,7 +12,7 @@
           },
           "open_grippers": {
             "type": "boolean",
-            "description": "Default true: open and release held objects. Omit or use true for ordinary zeroing; use false only to preserve current gripper targets. Do not ask for this optional parameter."
+            "description": "Default true: command full opening, which may release held objects. Omit or use true for ordinary zeroing; use false only to preserve current gripper targets. Do not ask for this optional parameter."
           }
         },
         "required": [
@@ -114,6 +114,31 @@
       "strict": false
     },
     {
+      "name": "load_arms_position",
+      "description": "Physically move both arms to a named pose saved by record_arms_position for this robot. Use only for an explicit request to restore or load a pose. Interpolate from current measurements without zeroing. Grippers follow by default and may release or grasp objects. Joint-space interpolation has no collision planning. Ask only for a missing name. Require state=succeeded and arrival_confirmed=true for joint arrival. If gripper_arrival_confirmed=false, report the warning without retrying or stopping the arms. Never infer grasp success from joint arrival.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Exact recorded pose name, 1–128 characters. Never guess or substitute a different pose."
+          },
+          "speed_percent": {
+            "type": "number",
+            "description": "Integer 1–200, default 100. Sets the trajectory rate limit in degrees/s for joints and mm/s for grippers. The Piper controller speed is capped at 100%. Values over 100 affect only interpolation. Minimum trajectory duration is one second."
+          },
+          "follow_gripper": {
+            "type": "boolean",
+            "description": "Default true follows the recorded openings of both grippers. Set false for joints only, keep grippers unchanged, 夹爪不动 or 只动关节. Do not ask when omitted."
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "strict": false
+    },
+    {
       "name": "move_for_duration",
       "description": "Move the real chassis in its own body frame for a finite duration via the NAVIS virtual joystick. forward/backward translate along X; turn_left/turn_right rotate about Z; shift_left/shift_right translate along Y and require a chassis that supports lateral motion. Speed is a positive magnitude: default 0.2, hard maximum 0.5; translation uses m/s and rotation rad/s. Requires a known direction and duration. Treat an explicit operator command as authorization after their site observation; do not routinely ask for clearance or permission again. Report any known concurrent controller/navigation conflict. No map target, localization, path planning or guaranteed obstacle avoidance. Publishes at 10 Hz and sends zero on completion or cancellation. state=succeeded means command transmission completed, NOT measured distance, angle or physical rest; inspect stop evidence and report its limits without adding a routine confirmation step; continue authorized steps after success unless concrete contradictory feedback exists. Never automatically retry an uncertain result.",
       "parameters": {
@@ -198,6 +223,28 @@
           "timeout_s",
           "position_tolerance_m",
           "heading_tolerance_deg"
+        ]
+      },
+      "strict": false
+    },
+    {
+      "name": "record_arms_position",
+      "description": "Record the current measured pose of both real arms on disk. Ask the operator for any missing pose name and comment together BEFORE calling. Never invent either value. No movement, enabling, zeroing or gripper commands. Each side records six joint angles in millidegrees, six motor reports and gripper opening in micrometers. A duplicate name fails without overwriting. Ask for a new name instead of renaming or retrying automatically. Report the saved name only on state=succeeded.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Unique operator-supplied pose name for this robot, 1–128 characters."
+          },
+          "comment": {
+            "type": "string",
+            "description": "Operator-supplied pose annotation, 1–2000 characters."
+          }
+        },
+        "required": [
+          "name",
+          "comment"
         ]
       },
       "strict": false
@@ -387,6 +434,22 @@
         "speed": 0.3,
         "duration_s": 2
       }
+    },
+    {
+      "path": "/record-arms-position",
+      "arguments": {
+        "name": "准备",
+        "comment": "右臂靠近工作台"
+      }
+    },
+    {
+      "path": "/execute",
+      "tool": "load_arms_position",
+      "arguments": {
+        "name": "准备",
+        "speed_percent": 200,
+        "follow_gripper": false
+      }
     }
   ],
   "toolCalls": [
@@ -471,6 +534,23 @@
         "direction": "backward",
         "speed": 0.3,
         "duration_s": 2
+      },
+      "status": "completed"
+    },
+    {
+      "tool": "record_arms_position",
+      "input": {
+        "name": "准备",
+        "comment": "右臂靠近工作台"
+      },
+      "status": "completed"
+    },
+    {
+      "tool": "load_arms_position",
+      "input": {
+        "name": "准备",
+        "speed_percent": 200,
+        "follow_gripper": false
       },
       "status": "completed"
     }

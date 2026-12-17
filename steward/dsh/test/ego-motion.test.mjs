@@ -11,7 +11,7 @@ import { promisify } from 'node:util'
 import { launchProfile } from './profile-test.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
-const toolNames = ['arms_zero', 'body_stop', 'clear_motion_fault', 'ego_state', 'get_navigation_state', 'lift_move', 'move_for_duration', 'navigate_to_pose', 'skill', 'wam_operate']
+const toolNames = ['arms_zero', 'body_stop', 'clear_motion_fault', 'ego_state', 'get_navigation_state', 'lift_move', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'skill', 'wam_operate']
 const navigationFeedback = { state: 'succeeded', pose_valid: true, location_lost: false,
   pose: { x: 1.2, y: -.4, heading_deg: 90 }, map_name: 'fixture-map',
   scheduler_status: 3, navigation_status: { status: 3, text: 'task finish', map_name: 'fixture-map' } }
@@ -34,7 +34,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       requests.push({ path: req.url, ...body })
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(req.url === '/state' ? { mode: 'fake', map_name: 'fixture-map', fault_id: 'fixture-fault', fault: {error: 'fixture failure'} }
-        : req.url === '/navigation-state' ? navigationFeedback : body.tool === 'move_for_duration' ? timedMoveFeedback : { state: 'succeeded', mode: 'fake' }))
+        : req.url === '/navigation-state' ? navigationFeedback : body.tool === 'load_arms_position' ? {state: 'succeeded', arrival_confirmed: true} : body.tool === 'move_for_duration' ? timedMoveFeedback : { state: 'succeeded', mode: 'fake' }))
     } catch (error) { failure = error; res.writeHead(500); res.end('{}') }
   }).listen(0, '127.0.0.1')
   await once(runtime, 'listening')
@@ -47,13 +47,13 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.deepEqual(request.tools.map(t => t.function.name).sort(), toolNames)
       const step = modelRequests.length
       modelRequests.push(request)
-      assert.ok(step <= 13)
+      assert.ok(step <= 15)
       const currentUser = request.messages.filter(m => m.role === 'user' && typeof m.content === 'string'
         && m.content.includes('当前任务上下文')).at(-1)?.content
       assert.ok(currentUser)
-      assert.match(currentUser, step < 11 ? /模拟物料位置由操作员提供/ : step <= 12 ? /"task_context": ""/ : /新会话保留的任务资料/)
-      if (step >= 11) assert.match(currentUser, /操作员已保存以下 skill 更新/)
-      if (step === 13) {
+      assert.match(currentUser, step < 13 ? /模拟物料位置由操作员提供/ : step <= 14 ? /"task_context": ""/ : /新会话保留的任务资料/)
+      if (step >= 13) assert.match(currentUser, /操作员已保存以下 skill 更新/)
+      if (step === 15) {
         assert.doesNotMatch(JSON.stringify(request.messages), /在模拟设备依次调用|只读确认当前上下文已清空/)
         assert.ok(!request.messages.some(m => m.role === 'tool'))
       }
@@ -79,10 +79,13 @@ test('console native calls carry tool descriptions and the saved context on ever
         { name: 'wam_operate', arguments: {prompt: 'Pick up one box from the material box and hold it steady with the right arm.', max_chunks: 8, timeout_s: 600} },
         { name: 'arms_zero', arguments: {timeout_s: 30} },
         { name: 'move_for_duration', arguments: {direction: 'backward', speed: .3, duration_s: 2} },
+        { name: 'record_arms_position', arguments: {name: '准备', comment: '右臂靠近工作台'} },
+        { name: 'load_arms_position', arguments: {name: '准备', speed_percent: 200, follow_gripper: false} },
       ]
-      const call = step === 11 ? {name: 'skill', arguments: {name: 'factory-wam-operation'}} : calls[step]
-      if (step === 12) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool')), /编辑后的模拟规程标记/)
-      if (step > 2 && step < 11) assert.match(JSON.stringify(request.messages), /succeeded/)
+      const call = step === 13 ? {name: 'skill', arguments: {name: 'factory-wam-operation'}} : calls[step]
+      if (step === 14) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool')), /编辑后的模拟规程标记/)
+      if (step > 2 && step < 13) assert.match(JSON.stringify(request.messages), /succeeded/)
+      if (step === 12) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /arrival_confirmed/)
       if (step === 10) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /physical_stop_confirmed/)
       if (step === 3) {
         const feedback = request.messages.filter(m => m.role === 'tool').at(-1)
@@ -92,7 +95,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const delta = call ? { role: 'assistant', tool_calls: [{ index: 0, id: 'motion-' + step, type: 'function',
         function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] }
-        : { role: 'assistant', content: step === 10 ? '模拟设备导航与升降完成，未操作真机。' : step === 12 ? '当前任务上下文已清空。' : '新会话保留任务资料，未携带旧对话。' }
+        : { role: 'assistant', content: step === 12 ? '模拟设备导航与升降完成，未操作真机。' : step === 14 ? '当前任务上下文已清空。' : '新会话保留任务资料，未携带旧对话。' }
       for (const [part, finish] of [[delta, null], [{}, call ? 'tool_calls' : 'stop']]) {
         res.write('data: ' + JSON.stringify({ id: 'reply', object: 'chat.completion.chunk', model: 'fixture',
           choices: [{ index: 0, delta: part, finish_reason: finish }] }) + '\n\n')
@@ -110,8 +113,8 @@ test('console native calls carry tool descriptions and the saved context on ever
     'http://127.0.0.1:' + runtime.address().port, 'http://127.0.0.1:' + gateway.address().port,
   ], { env: { ...env, PYTHONPATH: join(root, 'src') }, timeout: 75000 })
   if (failure) throw failure
-  assert.equal(modelRequests.length, 14)
-  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration'])
+  assert.equal(modelRequests.length, 16)
+  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', 'load_arms_position'])
   const transcript = JSON.parse(stdout)
   assert.equal(transcript.first.agents.robot.sessionId, transcript.second.agents.robot.sessionId)
   assert.notEqual(transcript.second.agents.robot.sessionId, transcript.third.agents.robot.sessionId)
@@ -121,7 +124,7 @@ test('console native calls carry tool descriptions and the saved context on ever
     navigationResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'get_navigation_state').text),
     answers: transcript.second.messages.filter(e => e.role === 'assistant').map(e => e.text),
     newSessionMessages: transcript.third.messages.map(e => ({role: e.role, text: e.text})),
-    contextCleared: modelRequests[11].messages.filter(m => m.role === 'user' && typeof m.content === 'string'
+    contextCleared: modelRequests[13].messages.filter(m => m.role === 'user' && typeof m.content === 'string'
       && m.content.includes('当前任务上下文')).at(-1).content }
   const path = join(import.meta.dirname, 'snapshots/ego-motion.json')
   if (process.env.STEWARD_RECORD_MOTION === '1') await writeFile(path, JSON.stringify(snapshot, null, 2) + '\n')

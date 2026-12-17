@@ -46,6 +46,8 @@ class MotionClient extends EgoRuntimeClient {
       readState: (request, signal) => this.request('/navigation-state', { arguments: request }, signal),
     }
     this.manipulation = {
+      loadArmsPosition: (request, signal) => this.request('/execute', { tool: 'load_arms_position', arguments: request }, signal),
+      recordArmsPosition: (request, signal) => this.request('/record-arms-position', { arguments: request }, signal),
       operateWam: (request, signal) => this.request('/execute', { tool: 'wam_operate', arguments: request }, signal),
       zeroArms: (request, signal) => this.request('/execute', { tool: 'arms_zero', arguments: request }, signal),
     }

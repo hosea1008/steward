@@ -6,8 +6,9 @@ import signal
 import sys
 import time
 
-from .arm_zero import go_zero
-from .manipulation import resolve
+from .arm_zero import ZeroPreflightError, go_zero
+from .arm_restore import restore
+from .manipulation import execution_timeout, resolve
 
 
 def cleanup(resources, failed):
@@ -51,11 +52,14 @@ def cleanup(resources, failed):
 
 
 def run(request):
-    """No retries or automatic reset. Lock is shared with the existing Piper client."""
+    """The dedicated operator request alone permits reset. All commands share the Piper lock."""
     resources, result = [], None
     handlers = {}
-    args = resolve(request['tool'], request['arguments'])
-    deadline = time.monotonic() + args['timeout_s']
+    feedback = {}
+    preflight_rejected = False
+    recovery = request['tool'] == 'enable_arms'
+    args = {} if recovery else resolve(request['tool'], request['arguments'])
+    deadline = time.monotonic() + execution_timeout(request['tool'], args)
     def check():
         if time.monotonic() >= deadline:
             raise TimeoutError('机械臂执行超时')
@@ -68,7 +72,10 @@ def run(request):
             locked = True
             for sig in (signal.SIGTERM, signal.SIGINT):
                 handlers[sig] = signal.signal(sig, interrupt)
-            if request['tool'] == 'arms_zero':
+            if recovery:
+                from .arm_recovery import recover
+                result = recover(request['config']['arms'], check, feedback)
+            elif request['tool'] in ('arms_zero', 'load_arms_position'):
                 from piper_sdk import C_PiperInterface_V2
                 arms = []
                 devices = {a['id']: a['device'] for a in request['config']['arms']}
@@ -78,12 +85,18 @@ def run(request):
                     resources.append((arm, 'sdk'))
                     arms.append((name, arm))
                     arm.ConnectPort()
-                result = go_zero(arms, args['open_grippers'], check)
+                if request['tool'] == 'load_arms_position':
+                    result = restore(arms, devices, request['target'], args, check)
+                else:
+                    result = go_zero(arms, args['open_grippers'], check, feedback)
             else:
                 from .cosmos import execute
                 result = execute(request['config'], args, request['directory'], resources, check)
         except BaseException as exc:
             result = {'state': 'failed', 'error': str(exc) or type(exc).__name__, 'physical_result': 'unknown'}
+            preflight_rejected = isinstance(exc, ZeroPreflightError)
+            if feedback:
+                result['last_feedback'] = feedback
             report_path = Path(request['directory']) / 'report.json'
             if report_path.exists():
                 try:
@@ -94,7 +107,9 @@ def run(request):
             if locked:
                 for sig in (signal.SIGTERM, signal.SIGINT):
                     signal.signal(sig, signal.SIG_IGN)
-            stop, errors = cleanup(resources, result is None or result['state'] != 'succeeded')
+            # An arm already in emergency stop must not cause its healthy peer to lose support.
+            failed = result is None or result['state'] != 'succeeded'
+            stop, errors = cleanup(resources, failed and not preflight_rejected)
             if result is None:
                 result = {'state': 'failed', 'physical_result': 'unknown'}
             if result['state'] != 'succeeded':

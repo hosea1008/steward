@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from collections import deque
+from contextlib import contextmanager
 import logging
+import secrets
 import threading
 import time
 
@@ -25,6 +27,8 @@ class Console:
         self.events = deque(maxlen=1000)
         self.sequence = 0
         self.generation = 0
+        self.enable_nonce = None
+        self.enabling_arms = False
         self.config = None
         self.phase = 'idle'
         self.devices = []
@@ -82,6 +86,7 @@ class Console:
                     self.readers.append(reader)
                     reader.start()
                 self.phase = 'connected'
+                self.enable_nonce = secrets.token_urlsafe(24)
             self.emit('INFO', 'boot', '连接入口已建立，正在检查实时画面')
             while not self.cancel.is_set():
                 self._health(config)
@@ -173,17 +178,49 @@ class Console:
                     cameras.append({**camera, 'live': live, 'received_at': frame[2] if frame else None,
                                     'age_s': round(now-frame[1], 2) if frame else None})
             return dict(phase=self.phase, generation=self.generation, config=self.config,
+                        enable_nonce=self.enable_nonce if self.phase == 'connected' else None,
+                        enabling_arms=self.enabling_arms,
                         devices=list(self.devices), cameras=cameras, runtime=self.runtime,
                         runtime_error=self.runtime_error,
                         agent=self.agent.state() if self.agent else {'connected': False, 'reason': 'Agent 未启用或配置尚未加载', 'messages': []},
                         events=[e for e in self.events if e['id'] > since], cursor=self.sequence)
 
+    @contextmanager
+    def _operator_action(self):
+        """Never queue an operator command behind recovery or a configuration change."""
+        if not self.lifecycle.acquire(blocking=False):
+            raise HttpError(409, '控制台正在处理其他操作')
+        try:
+            yield
+        finally:
+            self.lifecycle.release()
+
+    def enable_arms(self, generation, nonce, fault_id):
+        """Consume a single operator action and pin the selected robot through recovery."""
+        with self._operator_action():
+            with self.lock:
+                if (self.phase != 'connected' or self.agent is None or generation != self.generation
+                        or not self.enable_nonce or not secrets.compare_digest(nonce, self.enable_nonce)):
+                    raise HttpError(409, '连接或使能请求已过期，请刷新页面')
+                if self.agent.state()['busy']:
+                    raise HttpError(409, '请等待当前操作员任务结束')
+                self.enabling_arms = True
+                self.enable_nonce = None
+            try:
+                return self.agent.motion.enable_arms(fault_id)
+            finally:
+                with self.lock:
+                    self.enabling_arms = False
+                    self.enable_nonce = secrets.token_urlsafe(24)
+
     def chat(self, text):
         """Accept messages only while the selected configuration remains connected."""
-        with self.lifecycle, self.lock:
+        with self._operator_action(), self.lock:
             if self.phase != 'connected' or self.agent is None:
                 raise HttpError(409, '请先加载配置并启用 Agent')
-            return self.agent.send(text)
+            result = self.agent.send(text)
+            self.enable_nonce = secrets.token_urlsafe(24)
+            return result
 
     def skill_detail(self, name, generation):
         """Expose only the selected agent's skill snapshot, rejecting stale configuration views."""

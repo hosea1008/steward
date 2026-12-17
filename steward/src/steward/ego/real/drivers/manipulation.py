@@ -10,6 +10,7 @@ import tempfile
 import time
 
 from steward.net import HttpError
+from . import arm_restore
 
 WAM_SPEED_PERCENT = 25
 
@@ -21,8 +22,17 @@ WAM_DEFAULTS = dict(control_mode='movej', action_dt=.02, model_fps=30., wait_tol
                     save_prediction_video=False)
 
 
+def execution_timeout(tool, args):
+    """Allow a full-range interpolation even at the minimum speed."""
+    if tool == 'enable_arms':
+        return 18
+    return 600 if tool == 'load_arms_position' else args['timeout_s']
+
+
 def resolve(tool, args):
     """Validate model input before process/device creation; prompt and chunk budget are mandatory."""
+    if tool == 'load_arms_position':
+        return arm_restore.resolve(args)
     fields = ({'prompt', 'max_chunks', 'timeout_s', 'expected_execute_steps'} | WAM_DEFAULTS.keys()
               if tool == 'wam_operate' else {'timeout_s', 'open_grippers'})
     if not isinstance(args, dict) or args.keys() - fields:
@@ -71,13 +81,15 @@ class ArmWorker:
         self.process = None
         self.result = None
 
-    def execute(self, tool, args):
+    def execute(self, tool, args, *, target=None):
         cfg = self.config['wam']
         root = Path(cfg['log_dir']).expanduser().resolve()
         root.mkdir(parents=True, exist_ok=True)
         directory = Path(tempfile.mkdtemp(prefix=tool + '-', dir=root))
         result_path = directory / 'result.json'
         request = {'tool': tool, 'arguments': args, 'config': self.config, 'directory': str(directory)}
+        if tool == 'load_arms_position':
+            request['target'] = target
         request_path = directory / 'request.json'
         request_path.write_text(json.dumps(request), encoding='utf-8')
         env = dict(os.environ)
@@ -92,7 +104,7 @@ class ArmWorker:
             self.process = subprocess.Popen([cfg['python'], '-m', 'steward.ego.real.drivers.arm_worker',
                                              str(request_path)], stdout=log, stderr=subprocess.STDOUT,
                                             env=env, start_new_session=True)
-            deadline = time.monotonic() + args['timeout_s']
+            deadline = time.monotonic() + execution_timeout(tool, args)
             while self.process.poll() is None:
                 if self.cancelled() or time.monotonic() >= deadline:
                     reason = '调用已取消' if self.cancelled() else '机械臂执行超时'

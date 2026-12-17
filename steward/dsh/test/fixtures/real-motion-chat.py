@@ -37,7 +37,7 @@ def turn(text):
 
 try:
     chat.set_context('模拟物料位置由操作员提供；只用于测试。', '')
-    first = turn('在模拟设备依次调用已有导航与升降工具。此前模拟故障已检查，操作员确认已停稳，请先清除软件故障。')
+    first = turn('在模拟设备依次调用已有导航与升降工具。此前模拟故障已检查，操作员确认已停稳，请先清除软件故障。最后录制双臂姿态，名称“准备”，注释“右臂靠近工作台”。随后加载“准备”姿态，夹爪保持不动。')
     original=chat.skills.detail('factory-wam-operation')['text']
     chat.save_skill('factory-wam-operation', original+'\n编辑后的模拟规程标记。\n', original)
     assert (source/'factory-wam-operation/SKILL.md').read_text().endswith('编辑后的模拟规程标记。\n')

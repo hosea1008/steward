@@ -128,14 +128,19 @@ def test_cleanup_attempts_both_stops_and_reports_errors():
     assert not stop['physical_stop_confirmed'] and not errors
 
 
+def healthy_status(self):
+    return SimpleNamespace(time_stamp=time.time(), arm_status=SimpleNamespace(arm_status=0, err_code=0))
+
+
 def test_stale_zero_feedback_is_not_arrival():
     arm = SimpleNamespace(GetArmJointMsgs=lambda: SimpleNamespace(time_stamp=0, Hz=0))
-    assert arm_zero.joint_error(arm) is None
+    assert arm_zero.joint_sample(arm) is None
 
 
 def test_zero_without_opening_preserves_gripper_targets():
     calls = []
     class Arm:
+        GetArmStatus = healthy_status
         def EnablePiper(self): return True
         def GetArmJointMsgs(self):
             return SimpleNamespace(time_stamp=time.time(), Hz=50,
@@ -182,6 +187,8 @@ from types import SimpleNamespace
 class C_PiperInterface_V2:
     def __init__(self, device): pass
     def ConnectPort(self): pass
+    def GetArmStatus(self):
+        return SimpleNamespace(time_stamp=time.time(), arm_status=SimpleNamespace(arm_status=0, err_code=0))
     def DisconnectPort(self): pass
     def EnablePiper(self): return True
     def ModeCtrl(self, *args): pass
@@ -256,7 +263,8 @@ def test_cosmos_execution_preserves_prompt_budget_and_reports_unverified_task(mo
     assert [method for _,method in resources]==['close','stop','piper','logger']
 
 
-def test_zero_opening_uses_each_queried_limit_and_fresh_gripper_feedback():
+@pytest.mark.parametrize('left,right', [(0, 0), (210, 1200), (10000, 10000), (10001, 0), (0, 25000)])
+def test_zero_opening_uses_each_queried_limit_and_fresh_gripper_feedback(left, right):
     commands=[]
     class Arm:
         def __init__(self, maximum): self.maximum=maximum; self.target=None
@@ -264,6 +272,7 @@ def test_zero_opening_uses_each_queried_limit_and_fresh_gripper_feedback():
         def GetGripperTeachingPendantParamFeedback(self):
             return SimpleNamespace(time_stamp=time.time(),
                 arm_gripper_teaching_param_feedback=SimpleNamespace(max_range_config=self.maximum))
+        GetArmStatus = healthy_status
         def EnablePiper(self): return True
         def GetArmJointMsgs(self):
             return SimpleNamespace(time_stamp=time.time(),Hz=50,
@@ -273,8 +282,59 @@ def test_zero_opening_uses_each_queried_limit_and_fresh_gripper_feedback():
         def JointCtrl(self,*args): pass
         def GetArmGripperMsgs(self):
             return SimpleNamespace(time_stamp=time.time(),Hz=50,
-                gripper_state=SimpleNamespace(grippers_angle=self.target))
-    result=arm_zero.go_zero([('left',Arm(70)),('right',Arm(100))],True,lambda:None)
+                gripper_state=SimpleNamespace(grippers_angle=self.target-(left if self.maximum==70 else right)))
+    deadline = time.monotonic()+2
+    def check(): assert time.monotonic()<deadline, 'gripper error blocked joint arrival'
+    result=arm_zero.go_zero([('left',Arm(70)),('right',Arm(100))],True,check)
     assert commands==[70000,100000]
-    assert result['gripper_error_um']=={'left':0,'right':0}
+    assert result['gripper_error_um']=={'left':left,'right':right}
+    assert result['gripper_measured_um']=={'left':70000-left,'right':100000-right}
+    assert result['gripper_arrival_confirmed'] is (max(left, right) <= 10000)
+    assert ('warning' in result) is (max(left, right) > 10000)
+    assert result['state']=='succeeded'
     assert result['arrival_confirmed']
+
+
+def test_zero_rejects_existing_estop_without_stopping_peer(monkeypatch, tmp_path):
+    closed = []
+    class Arm:
+        def __init__(self, device): self.device = device
+        def ConnectPort(self): pass
+        def GetArmStatus(self):
+            msg = healthy_status(self)
+            msg.arm_status.arm_status = int(self.device == 'can_right')
+            return msg
+        def DisconnectPort(self): closed.append(self.device)
+    monkeypatch.setitem(sys.modules, 'piper_sdk', SimpleNamespace(C_PiperInterface_V2=Arm))
+    result = arm_worker.run(dict(tool='arms_zero', arguments=ZERO, config=config(), directory=str(tmp_path)))
+    assert '电子急停' in result['error'] and not result['stop']['requested']
+    assert closed == ['can_left', 'can_right']
+
+
+@pytest.mark.parametrize('joint_5', [0, 1001])
+def test_zero_rejects_repeated_or_out_of_range_samples_and_logs_on_cancel(monkeypatch, tmp_path, joint_5):
+    stops = []
+    class Arm:
+        def __init__(self, device): self.device, self.count, self.stamp = device, 0, None
+        def ConnectPort(self): pass
+        def DisconnectPort(self): pass
+        GetArmStatus = healthy_status
+        def EnablePiper(self): return True
+        def ModeCtrl(self, *args): pass
+        def JointCtrl(self, *args):
+            self.count += 1
+            if self.count == 7:
+                raise InterruptedError('cancelled')
+        def GetArmJointMsgs(self):
+            if self.count <= 1 or joint_5:
+                self.stamp = time.time()
+            joints = SimpleNamespace(**{f'joint_{i}': 0 for i in range(1, 7)})
+            joints.joint_5 = joint_5
+            return SimpleNamespace(time_stamp=self.stamp, Hz=50, joint_state=joints)
+        def MotionCtrl_1(self, *args): stops.append((self.device, args))
+    monkeypatch.setitem(sys.modules, 'piper_sdk', SimpleNamespace(C_PiperInterface_V2=Arm))
+    result = arm_worker.run(dict(tool='arms_zero', arguments=ZERO, config=config(), directory=str(tmp_path)))
+    assert result['state']=='failed' and result['error']=='cancelled'
+    assert result['last_feedback']['joint_angles_mdeg']['right'][4] == joint_5
+    assert result['last_feedback']['stable_samples'] <= 1
+    assert stops == [('can_left', (1,0,0)), ('can_right', (1,0,0))]

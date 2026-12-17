@@ -7,11 +7,13 @@ latch a fault until operator inspection and an explicit software-fault clearance
 from __future__ import annotations
 
 import math
+from pathlib import Path
 import secrets
 import threading
 import time
 
 from steward.net import CancellableHandler, HttpError, JsonServer
+from .drivers import arm_position, arm_restore
 from .drivers.navigation import (Navigation, NavigationError, LINEAR_SPEED_M_S, ANGULAR_SPEED_RAD_S,
                                  MAX_LINEAR_SPEED_M_S, MAX_ANGULAR_SPEED_RAD_S)
 from .drivers.lift import LiftController, LiftError
@@ -26,7 +28,7 @@ def validate_arguments(tool, args):
         raise HttpError(400, '工具参数必须为对象')
     if tool == 'move_for_duration':
         return resolve_timed_move(args)
-    if tool in ('wam_operate', 'arms_zero'):
+    if tool in ('wam_operate', 'arms_zero', 'load_arms_position'):
         return resolve_manipulation(tool, args)
     fields = ({'x', 'y', 'heading_deg', 'map_name', 'timeout_s', 'position_tolerance_m', 'heading_tolerance_deg',
                'linear_speed_m_s', 'angular_speed_rad_s'}
@@ -63,8 +65,10 @@ def validate_arguments(tool, args):
 class Motion:
     """Serialize both actuators and retain uncertain outcomes in visible state."""
 
-    def __init__(self, config, emit, *, enabled=True, navigation_factory=Navigation, lift_factory=LiftController, arm_factory=ArmWorker, timed_move_factory=TimedMove):
+    def __init__(self, config, emit, *, enabled=True, positions_root=None, navigation_factory=Navigation, lift_factory=LiftController, arm_factory=ArmWorker, timed_move_factory=TimedMove):
         self.config, self.emit, self.enabled = config, emit, enabled
+        self.positions_dir = (positions_root or Path(__file__).resolve().parents[4] / 'var' / 'arm-positions') / config['id']
+        self.recording = False
         self.navigation_factory, self.lift_factory = navigation_factory, lift_factory
         self.arm_factory = arm_factory
         self.timed_move_factory = timed_move_factory
@@ -79,6 +83,7 @@ class Motion:
         self.last_result = None
         self.fault = None
         self.fault_id = None
+        self.fault_tool = None
         self.last_fault_clear = None
         self.readers = {}
         self.http = JsonServer({
@@ -89,6 +94,8 @@ class Motion:
             ('POST', '/clear-fault'): lambda q, b: self._request(b, lambda: self.clear_fault(b.get('arguments'))),
             ('POST', '/navigation-state'): CancellableHandler(lambda q, b, gone: self._request(
                 b, lambda: self.read_navigation_state(b.get('arguments'), gone))),
+            ('POST', '/record-arms-position'): CancellableHandler(lambda q, b, gone: self._request(
+                b, lambda: self.record_arms_position(b.get('arguments'), gone))),
         }, name='real-motion').start()
 
     def _request(self, body, action):
@@ -107,13 +114,40 @@ class Motion:
                                'max_linear_m_s': MAX_LINEAR_SPEED_M_S, 'max_angular_rad_s': MAX_ANGULAR_SPEED_RAD_S,
                                'timed_move_default_speed': DEFAULT_SPEED, 'timed_move_max_speed': MAX_SPEED,
                                'wam_arm_percent': WAM_SPEED_PERCENT, 'zero_arm_percent': ZERO_SPEED_PERCENT,
+                               'load_arms_default_percent': arm_restore.DEFAULT_SPEED_PERCENT,
+                               'load_arms_max_percent': arm_restore.MAX_SPEED_PERCENT,
                                'lift_rpm': LiftController.MOTOR_RPM, 'lift_height_mm': [0, 750]},
-                    'tools': ['navigate_to_pose', 'lift_move', 'clear_motion_fault', 'get_navigation_state', 'wam_operate', 'arms_zero', 'move_for_duration'],
+                    'tools': ['navigate_to_pose', 'lift_move', 'clear_motion_fault', 'get_navigation_state', 'wam_operate', 'arms_zero', 'record_arms_position', 'load_arms_position', 'move_for_duration'],
                     'lift_home': 'explicit; encoder origin must be established after each motor power cycle'}
 
-    def _latch_fault(self, fault):
+    def _latch_fault(self, fault, tool=None):
         """Assign a new fault identity under the runtime lock, rejecting stale recovery requests."""
         self.fault, self.fault_id = fault, secrets.token_urlsafe(12)
+        self.fault_tool = tool
+
+    def record_arms_position(self, args, peer_gone=lambda: False):
+        """Serialize capture against motion without changing a retained fault or motion result."""
+        metadata = arm_position.resolve(args)
+        cancelled, done = threading.Event(), threading.Event()
+        with self.lock:
+            if self.closed or not self.accepting or self.cancel.is_set():
+                raise HttpError(409, '当前会话未接受姿态录制')
+            if self.readers or self.active is not None:
+                raise HttpError(409, '设备正在读取或运动，无法录制姿态')
+            self.readers[cancelled] = done
+            self.recording = True
+        try:
+            result = arm_position.record(self.config, self.positions_dir, metadata,
+                                         lambda: cancelled.is_set() or peer_gone())
+        except Exception as exc:
+            result = {'state': 'failed', 'error': str(exc)}
+        finally:
+            with self.lock:
+                self.recording = False
+                del self.readers[cancelled]
+                done.set()
+        self.emit('INFO' if result['state'] == 'succeeded' else 'ERROR', 'arms', '录制双臂姿态', result)
+        return result
 
     def read_navigation_state(self, args, peer_gone=lambda: False):
         """Own one cancellable read transport, independently of motion and its fault latch.
@@ -128,7 +162,7 @@ class Motion:
         cancelled, done = threading.Event(), threading.Event()
         with self.lock:
             if self.closed or self.readers:
-                raise HttpError(409, '运行时正在关闭或已有导航状态读取')
+                raise HttpError(409, '运行时正在关闭或已有设备读取')
             self.readers[cancelled] = done
         driver = None
         try:
@@ -176,14 +210,54 @@ class Motion:
                 return {'state': 'succeeded', 'cleared': False, 'message': '当前没有软件故障，无需清除'}
             if args['fault_id'] != self.fault_id:
                 raise HttpError(409, '故障编号已变化，请重新读取 ego_state 并检查当前故障')
-            record = {'fault_id': self.fault_id, 'previous_fault': self.fault,
-                      'reason': args['reason'].strip(), 'confirmation_source': 'operator', 'time': time.time()}
-            self.fault, self.fault_id = None, None
-            self.last_fault_clear = record
+            record = self._clear_locked(args['reason'].strip())
             result = {'state': 'succeeded', 'cleared': True, 'record': record,
                       'motion_admitted': self.enabled and self.accepting and not self.cancel.is_set(),
                       'message': '软件故障已清除；未复位设备、未归零、未重试上次动作'}
         self.emit('INFO', 'motion', '已清除软件故障锁定；未发送设备指令', record)
+        return result
+
+    def _clear_locked(self, reason):
+        record = dict(fault_id=self.fault_id, previous_fault=self.fault, reason=reason,
+                      confirmation_source='operator', time=time.time())
+        self.fault, self.fault_id, self.fault_tool = None, None, None
+        self.last_fault_clear = record
+        return record
+
+    def enable_arms(self, fault_id):
+        """Manual recovery only, outside model turns. Preserve unrelated or superseding faults."""
+        with self.lock:
+            if not self.enabled or self.closed or self.accepting or self.readers or not self.done.is_set():
+                raise HttpError(409, '当前未允许控制或有任务正在执行，无法使能双臂')
+            if self.fault_id != fault_id:
+                raise HttpError(409, '故障状态已变化，请刷新后核对现场')
+            self.done.clear()
+            self.active = {'tool': 'enable_arms', 'arguments': {}}
+        result = {'state': 'failed', 'error': '使能意外中断', 'physical_result': 'unknown'}
+        try:
+            self.emit('INFO', 'arms', '操作员请求解除双臂电子急停并使能')
+            # Complete verification even if the initiating tab closes after reset.
+            worker = self.arm_factory(self.config, lambda: False)
+            try:
+                result = worker.execute('enable_arms', {})
+            finally:
+                worker.close()
+        except Exception as exc:
+            result = {'state': 'failed', 'error': str(exc), 'physical_result': 'unknown'}
+        finally:
+            with self.lock:
+                if result['state'] == 'succeeded':
+                    if self.fault_id == fault_id and self.fault_tool in (
+                            'arms_zero', 'load_arms_position', 'wam_operate', 'enable_arms'):
+                        result['cleared_fault_id'] = self._clear_locked('操作员点击双臂使能，已核实双臂驱动反馈')['fault_id']
+                elif self.fault is None:
+                    self._latch_fault(result, 'enable_arms')
+                result['fault_remaining'] = self.fault is not None
+                self.last_result = result
+                self.active = None
+                self.done.set()
+        ok = result['state'] == 'succeeded'
+        self.emit('INFO' if ok else 'ERROR', 'arms', '双臂已使能' if ok else '双臂使能未确认，请检查现场', result)
         return result
 
     def begin(self):
@@ -197,9 +271,13 @@ class Motion:
     def execute(self, tool, args, peer_gone=lambda: False):
         """Execute one validated operation, with no automatic retry on uncertain results."""
         args = validate_arguments(tool, args)
+        if tool == 'load_arms_position':
+            target = arm_restore.load(self.config, self.positions_dir, args['name'], args['follow_gripper'])
         with self.lock:
             if not self.enabled or not self.accepting or self.closed:
                 raise HttpError(409, '当前连接不接受运动命令')
+            if self.recording:
+                raise HttpError(409, '双臂姿态录制期间不能运动')
             if self.fault or not self.done.is_set() or self.cancel.is_set():
                 raise HttpError(409, '已有动作、已取消或存在未排除故障；请检查状态')
             self.done.clear()
@@ -217,6 +295,9 @@ class Motion:
             elif tool == 'move_for_duration':
                 driver = self.timed_move_factory(self.config['navigation'], cancelled)
                 result = driver.move(args)
+            elif tool == 'load_arms_position':
+                driver = self.arm_factory(self.config, cancelled)
+                result = driver.execute(tool, args, target=target)
             elif tool in ('wam_operate', 'arms_zero'):
                 driver = self.arm_factory(self.config, cancelled)
                 result = driver.execute(tool, args)
@@ -252,7 +333,7 @@ class Motion:
             with self.lock:
                 self.last_result = result
                 if result is None or result['state'] != 'succeeded':
-                    self._latch_fault(result or {'error': '执行线程异常结束', 'physical_result': 'unknown'})
+                    self._latch_fault(result or {'error': '执行线程异常结束', 'physical_result': 'unknown'}, tool)
                 self.active = None
                 self.done.set()
         self.emit('INFO' if result['state'] == 'succeeded' else 'ERROR', 'motion', '执行结果 ' + tool, result)
@@ -268,10 +349,11 @@ class Motion:
                 cancelled.set()
         for _, done in readers:
             if not done.wait(10):
-                raise HttpError(504, '导航只读连接尚未关闭')
+                raise HttpError(504, '设备只读连接尚未关闭')
         if not self.done.wait(20):
             with self.lock:
-                self._latch_fault({'error': '停止等待超时，请现场检查或使用急停', 'physical_result': 'unknown'})
+                self._latch_fault({'error': '停止等待超时，请现场检查或使用急停', 'physical_result': 'unknown'},
+                                  (self.active or {}).get('tool'))
             raise HttpError(504, self.fault['error'])
         return self.state()
 

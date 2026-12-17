@@ -97,8 +97,33 @@ export interface ArmsZeroRequest {
   open_grippers?: boolean
 }
 
+/** Operator-provided metadata for one measured dual-arm pose. */
+export interface RecordArmsPositionRequest {
+  name: string
+  comment: string
+}
+
+/** A stored pose name and an optional coordinated motion speed in percent. */
+export interface LoadArmsPositionRequest {
+  name: string
+  speed_percent?: number
+  follow_gripper?: boolean
+}
+
 /** Optional real-arm capability, independent of simulated skills and prediction receipts. */
 export interface EgoManipulation {
+  /** Move both arms and optionally both grippers from fresh measured positions.
+   * @param request - pose name, optional trajectory speed (1–200%, default 100%, controller capped at 100%) and gripper following (true).
+   * @param signal - cancel interpolation and request an electronic stop.
+   * @returns joint arrival and separate gripper feedback when following, or failure with stop evidence.
+   */
+  loadArmsPosition(request: LoadArmsPositionRequest, signal?: AbortSignal): Promise<JsonObject>
+  /** Capture both arms and persist a new named pose without sending device commands.
+   * @param request - unique pose name and operator comment.
+   * @param signal - cancels pending acquisition. A committed record remains on disk.
+   * @returns saved measurements and path, or a failure without replacing any recorded pose.
+   */
+  recordArmsPosition(request: RecordArmsPositionRequest, signal?: AbortSignal): Promise<JsonObject>
   /** Execute the supplied prompt with a finite budget; never automatically zero or retry.
    * @param request - prompt, chunk budget, deadline and optional client tuning.
    * @param signal - cancellation propagated to the runtime and arm worker.
@@ -108,7 +133,7 @@ export interface EgoManipulation {
   /** Move both arms to joint zero, optionally opening grippers to their queried limits.
    * @param request - deadline and optional gripper-opening choice (defaults to true).
    * @param signal - cancellation; physical rest still needs confirmation after failure.
-   * @returns fresh measured arrival or failure with stop evidence.
+   * @returns measured joint arrival with separate gripper feedback, or failure with stop evidence.
    */
   zeroArms(request: ArmsZeroRequest, signal?: AbortSignal): Promise<JsonObject>
 }

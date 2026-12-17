@@ -68,6 +68,31 @@ header h1 span {
   color:var(--muted);
   font-size:14px;
 }
+.arm-controls {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  margin-left:auto;
+  color:var(--ego);
+  font-size:12px;
+}
+#enable-arms {
+  flex-shrink:0;
+  font-size:14px;
+}
+#enable-arms:enabled {
+  background:#14362e;
+  color:var(--good);
+  border-color:#458e75;
+}
+#enable-arms:enabled:hover {
+  background:#205043;
+}
+#enable-result:not(.error) {
+  margin-bottom:14px;
+  color:var(--good);
+  background:#14362e;
+}
 #robot {
   max-width:100%;
 }
@@ -97,7 +122,7 @@ header h1 span {
 .pill.bad {
   color:var(--bad);
 }
-.local,.muted {
+.muted {
   color:var(--muted);
   font-size:12px;
 }
@@ -618,9 +643,6 @@ footer {
   header h1 {
     width:100%;
     margin:0;
-  }
-  .local {
-    display:none;
   }
   main {
     padding:10px;

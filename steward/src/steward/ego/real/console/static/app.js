@@ -6,7 +6,7 @@ for (const node of document.querySelectorAll('[data-placeholder]')) node.placeho
 for (const node of document.querySelectorAll('[data-label]')) node.setAttribute('aria-label', t(node.dataset.label));
 let profiles = [], state = null, cursor = 0, events = [], cameras = new Map(), generation = -1, busy = false, stopped = false;
 let contextBase = null, contextDirty = false, contextSaving = false;
-let skillGeneration = -1;
+let skillGeneration = -1, enablingArms = false;
 const skillEditors = new Map();
 const levels = {DEBUG: 0, INFO: 1, WARNING: 2, ERROR: 3};
 const time = value => new Date(value * 1000).toLocaleTimeString('zh-CN', {hour12: false});
@@ -58,6 +58,7 @@ function resultSummary(result, status) {
   if (status === 'failed' && typeof result === 'string') return result.split('\n')[0];
   if (result && typeof result === 'object') {
     if (result.error) return String(result.error);
+    if (result.gripper_arrival_confirmed === false && result.warning) return String(result.warning);
     if (result.state === 'succeeded' && result.command_stream_complete) return t('timedMoveUnverified');
     if (result.state === 'succeeded' && result.task_success === 'unknown') return t('executionUnverified');
     if (result.state === 'succeeded') return t('succeeded');
@@ -92,6 +93,8 @@ function renderTools(agent) {
   container.dataset.tools = signature;
   $('tool-count').textContent = names.length;
   const labels = {move_for_duration: ['toolTimedMove', 'toolTimedMoveDetail'], wam_operate: ['toolWam', 'toolWamDetail'], arms_zero: ['toolArmsZero', 'toolArmsZeroDetail'], navigate_to_pose: ['toolNavigate', 'toolNavigateDetail'], lift_move: ['toolLift', 'toolLiftDetail'],
+    record_arms_position: ['toolRecordArms', 'toolRecordArmsDetail'],
+    load_arms_position: ['toolLoadArms', 'toolLoadArmsDetail'],
     clear_motion_fault: ['toolClearFault', 'toolClearFaultDetail'], get_navigation_state: ['toolNavigationState', 'toolNavigationStateDetail']};
   container.replaceChildren(...names.map(name => {
     const label = labels[name], row = el('article', 'device tool-card'), heading = el('div', 'device-head', label ? t(label[0]) : name);
@@ -237,6 +240,13 @@ function render(s) {
   drawConfiguration(config); drawDevices(s);
   $('phase').textContent = t(s.phase); $('phase').className = 'pill ' + (s.phase === 'connected' ? 'good' : s.phase === 'error' ? 'bad' : '');
   $('robot').disabled = busy || s.phase !== 'idle'; $('connect').disabled = busy || s.phase !== 'idle'; $('disconnect').disabled = busy || s.phase === 'idle' || s.phase === 'disconnecting';
+  const recovering = enablingArms || s.enabling_arms;
+  const motion = s.agent.motion;
+  $('enable-arms').disabled = busy || recovering || !s.enable_nonce || s.phase !== 'connected'
+    || !motion?.motion_enabled || Boolean(motion.active) || s.agent.busy;
+  $('enable-arms').textContent = t(recovering ? 'enablingArms' : 'enableArms');
+  if (recovering) $('disconnect').disabled = true;
+  if (s.phase !== 'connected' || enablingArms || s.agent.busy) $('enable-result').hidden = true;
   let live = 0;
   for (const [id, c] of cameras) {
     c.live = s.cameras.find(x => x.id === id)?.live ?? false;
@@ -253,9 +263,9 @@ function render(s) {
 function renderChat(agent) {
   $('agent-status').textContent = !agent.connected ? t('agentPending') : agent.busy ? t('agentBusy') : t('agentReady');
   renderChatHint(agent);
-  $('send').disabled = busy || !agent.connected || agent.busy;
+  $('send').disabled = busy || state.enabling_arms || !agent.connected || agent.busy;
   $('stop-agent').disabled = busy || !agent.connected || !agent.busy;
-  $('new-session').disabled = busy || !agent.connected || agent.busy;
+  $('new-session').disabled = busy || state.enabling_arms || !agent.connected || agent.busy;
   const container = $('messages'), atBottom = !$('panel-conversation').hidden && container.scrollHeight-container.scrollTop-container.clientHeight < 60;
   const keep = new Set();
   for (const entry of agent.messages || []) {
@@ -293,6 +303,7 @@ async function poll() {
     if (s.cursor < cursor) { cursor = 0; events = []; generation = -1; return; }
     cursor = s.cursor; state = s; render(s); error('');
   } catch (e) {
+    $('enable-arms').disabled = true;
     error(`${t('transportLost')}：${e.message}`);
     for (const c of cameras.values()) { c.live = false; c.overlay.hidden = false; c.overlay.lastChild.textContent = t('stale'); }
   } finally { if (!stopped) setTimeout(poll, 700); }
@@ -320,13 +331,35 @@ async function action(path, body) {
 }
 $('connect').onclick = () => action('/api/connect', {id: $('robot').value});
 $('disconnect').onclick = () => action('/api/disconnect', {});
+$('enable-arms').onclick = async () => {
+  if ($('enable-arms').disabled || busy) return;
+  const request = {generation, nonce: state.enable_nonce, fault_id: state.agent.motion.fault_id};
+  const notice = $('enable-result');
+  busy = enablingArms = true;
+  render({...state, events: []});
+  try {
+    const result = await api('/api/arms/enable', request);
+    if (result.state !== 'succeeded') throw new Error(result.error || t('requestFailed'));
+    notice.classList.remove('error');
+    notice.textContent = t('enabledArms') + (result.cleared_fault_id ? t('enabledCleared') : '')
+      + (result.fault_remaining ? t('enabledRemaining') : '');
+  } catch (e) {
+    notice.classList.add('error');
+    notice.textContent = t('enableFailed') + ' ' + e.message;
+  } finally {
+    busy = enablingArms = false;
+    notice.hidden = generation !== request.generation;
+    $('enable-arms').textContent = t('enableArms');
+    // Only the next state poll can supply a fresh single-use action.
+  }
+};
 $('robot').onchange = () => { drawConfiguration(selected()); resetCameras(selected()); };
 $('filter').oninput = renderLogs; $('level').onchange = renderLogs;
 $('follow').onclick = () => { $('follow').setAttribute('aria-pressed', $('follow').getAttribute('aria-pressed') !== 'true'); renderLogs(); };
 $('composer').onsubmit = async e => {
   e.preventDefault();
   const text = $('message').value.trim();
-  if (!text || busy || !state?.agent.connected || state.agent.busy) return;
+  if (!text || busy || !state?.agent.connected || state.enabling_arms || state.agent.busy) return;
   busy = true; $('send').disabled = true;
   try { await api('/api/chat', {text}); $('message').value = ''; error(''); }
   catch (e) { error(e.message); }
