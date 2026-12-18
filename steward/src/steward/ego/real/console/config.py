@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
+from ..arm_pose import validate_geometry
+
 DEFAULT_CONFIG_DIR = Path(__file__).with_name('configs')
 
 
@@ -57,6 +59,8 @@ def validate(value: dict) -> dict:
             _text(camera.get(field), f'camera.{field}')
         for field in ('stream_url', 'snapshot_url'):
             _url(camera.get(field), f'camera.{field}')
+    if "arm_pose" in value:
+        validate_geometry(value["arm_pose"])
     arms = value.get('arms')
     if not isinstance(arms, list) or not arms:
         raise ValueError('至少配置一个机械臂设备')

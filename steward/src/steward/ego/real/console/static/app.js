@@ -6,6 +6,19 @@ for (const node of document.querySelectorAll('[data-placeholder]')) node.placeho
 for (const node of document.querySelectorAll('[data-label]')) node.setAttribute('aria-label', t(node.dataset.label));
 let profiles = [], state = null, cursor = 0, events = [], cameras = new Map(), generation = -1, busy = false, stopped = false;
 let taskOwner = null;
+let posePanel;
+function updatePose(s) {
+  const card = $('pose-card');
+  const active = s.phase === 'connected' && s.config?.arm_pose && s.agent?.motion;
+  card.hidden = !active;
+  if (active && !posePanel) {
+    posePanel = import('./arm-pose.js').then(module => module.mountPose()).catch(e => {
+      $('pose-error').textContent = e.message;
+      return null;
+    });
+  }
+  posePanel?.then(panel => panel?.connect(active && !stopped ? s.generation : null));
+}
 let contextBase = null, contextDirty = false, contextSaving = false;
 let skillGeneration = -1, enablingArms = false;
 const skillEditors = new Map();
@@ -59,9 +72,12 @@ function resultSummary(result, status) {
   if (status === 'failed' && typeof result === 'string') return result.split('\n')[0];
   if (result && typeof result === 'object') {
     if (result.error) return String(result.error);
-    if (result.observation_error) return String(result.observation_error);
     if (result.operation?.state === 'failed') return result.operation.error || t('failed');
-    if (result.events?.length) return result.events.map(eventText).join(' · ');
+    const observations = [result.arm_pose_error, result.observation_error].filter(Boolean);
+    if (result.events?.length) observations.unshift(...result.events.map(eventText));
+    if (observations.length) return observations.join(' · ');
+    if (result.arm_state?.arms) return ['left','right'].map(side =>
+      t(side) + ' · ' + (result.arm_state.arms[side]?.labels?.map(t).join(' / ') || t('poseNoLabel'))).join('    ');
     if (result.reason === 'timeout') return t('monitorTimeout');
     if (result.operation_id && result.state) return 'WAM · ' + t(result.state);
     if (result.evidence?.frames) return result.evidence.frames.map(f => f.camera).join(' · ');
@@ -251,6 +267,7 @@ function appendEvents(entries) {
 function render(s) {
   const config = s.config || selected();
   if (s.generation !== generation) { generation = s.generation; contextBase = null; contextDirty = false; $('context-error').hidden = true; resetCameras(config); $('messages').replaceChildren(); }
+  updatePose(s);
   drawConfiguration(config); drawDevices(s);
   $('phase').textContent = t(s.phase); $('phase').className = 'pill ' + (s.phase === 'connected' ? 'good' : s.phase === 'error' ? 'bad' : '');
   $('robot').disabled = busy || s.phase !== 'idle'; $('connect').disabled = busy || s.phase !== 'idle'; $('disconnect').disabled = busy || s.phase === 'idle' || s.phase === 'disconnecting';
@@ -458,7 +475,7 @@ setInterval(async () => {
     if (!result.active && taskOwner === owner && !busy) taskOwner = null;
   } catch (e) { if (taskOwner === owner) error(e.message); }
 }, 1000);
-window.addEventListener('pagehide', () => { leaveTask(); stopped = true; for (const c of cameras.values()) { c.controller?.abort(); if(c.url) URL.revokeObjectURL(c.url); } });
+window.addEventListener('pagehide', () => { leaveTask(); stopped = true; posePanel?.then(panel => panel?.connect(null)); for (const c of cameras.values()) { c.controller?.abort(); if(c.url) URL.revokeObjectURL(c.url); } });
 window.addEventListener('pageshow', e => { if(e.persisted) location.reload(); });
 async function start() {
   try {

@@ -116,16 +116,19 @@ export interface LoadArmsPositionRequest {
   follow_gripper?: boolean
 }
 
+interface CameraSelection { cameras?: string, event_id?: number, offset_s?: number }
+interface ArmSelection { include_arm_state?: boolean, include_arm_render?: boolean }
+
 /** Read-only observation and task-scoped WAM requests supported by the real console. */
 export interface MonitorRequests {
   monitor_capabilities: Record<string, never>
   monitor_manage: { action: 'start' | 'update' | 'stop', goal?: string, cameras?: string,
     gripper?: boolean, gripper_delta_mm?: number, provider?: 'events' | 'local' | 'deepseek',
     interval_s?: number, idle_interval_s?: number, timeout_s?: number, wake_attention?: boolean }
-  monitor_wait: { operation_id?: WamId, timeout_s?: number, cameras?: string }
+  monitor_wait: ArmSelection & { operation_id?: WamId, timeout_s?: number, cameras?: string }
   monitor_status: Record<string, never>
-  observe_robot: { cameras?: string, event_id?: number, offset_s?: number }
-  analyze_scene: MonitorRequests['observe_robot'] & { goal: string, provider: 'local' | 'deepseek' }
+  observe_robot: CameraSelection & ArmSelection
+  analyze_scene: CameraSelection & { goal: string, provider: 'local' | 'deepseek' }
   wam_start: WamOperateRequest
   wam_finish: { operation_id: WamId }
   wam_status: { operation_id: WamId }

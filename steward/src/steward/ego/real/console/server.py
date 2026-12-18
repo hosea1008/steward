@@ -67,6 +67,8 @@ def make_server(console: Console, port: int = 8400, host: str = '0.0.0.0') -> Js
     return JsonServer({
         ('GET', '/console'): asset('index.html', 'text/html; charset=utf-8'),
         ('GET', '/console/'): asset('index.html', 'text/html; charset=utf-8'),
+        ('GET', '/console/arm-pose.js'): asset('arm-pose.js', 'text/javascript; charset=utf-8'),
+        ('GET', '/api/arms/pose'): lambda q, b: console.arm_pose(number(q, 'generation')),
         ('GET', '/console/app.js'): asset('app.js', 'text/javascript; charset=utf-8'),
         ('GET', '/console/style.css'): asset('style.css', 'text/css; charset=utf-8'),
         ('GET', '/console/i18n.js'): asset('i18n.js', 'text/javascript; charset=utf-8'),

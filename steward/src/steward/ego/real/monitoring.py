@@ -10,10 +10,12 @@ import time
 
 from steward.net import HttpError
 from . import observation
+from .pose_render import render_pose
 from .drivers.arm_position import frame_stream, read_frames
 
 TOOLS = ('monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait',
          'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish')
+POSE_FLAGS = ('include_arm_state', 'include_arm_render')
 LEVELS = ('DEBUG', 'PROGRESS', 'ATTENTION', 'DECISION_REQUIRED', 'CRITICAL')
 
 
@@ -37,7 +39,8 @@ def prompt(text):
 class Task:
     """Observers publish evidence only. The foreground agent owns all decisions."""
 
-    def __init__(self, config, frames):
+    def __init__(self, config, frames, poses=None):
+        self.poses = poses
         self.id = secrets.token_hex(10)
         self.config, self.frames = config, frames
         self.cv = threading.Condition()
@@ -282,7 +285,8 @@ class Task:
             return op.copy()
 
     def wait(self, args, gone):
-        fields(args, 'timeout_s', 'operation_id', 'cameras')
+        fields(args, 'timeout_s', 'operation_id', 'cameras', *POSE_FLAGS)
+        self._pose_requested(args)
         if 'cameras' in args:
             self._cameras(args)
         deadline = time.monotonic() + number(args.get('timeout_s', 30), .1, 120)
@@ -321,7 +325,7 @@ class Task:
                         operation=self.operation.copy() if self.operation else None,
                         grippers=dict(self.telemetry), recent=list(self.events)[-limit:] if limit else [])
 
-    def _images(self, args):
+    def _target_time(self, args):
         with self.cv:
             self._check()
             at = None
@@ -333,7 +337,55 @@ class Task:
                     raise HttpError(409, '目标时刻尚未到达')
             elif 'offset_s' in args:
                 raise HttpError(400, 'offset_s 需要 event_id')
-        return self.frames.select(self._cameras(args), at)
+        return at
+
+    def _images(self, args):
+        return self.frames.select(self._cameras(args), self._target_time(args))
+
+    @staticmethod
+    def _pose_requested(args):
+        if any(type(args.get(key, False)) is not bool for key in POSE_FLAGS):
+            raise HttpError(400, '姿态选项必须为布尔值')
+        return any(args.get(key) for key in POSE_FLAGS)
+
+    def _observe(self, args, result, waiting=False):
+        """Return partial evidence explicitly. Camera failure cannot suppress a WAM result."""
+        requested = self._pose_requested(args)
+        at = self._target_time(args)
+        images = []
+        if 'cameras' in args or (not requested and not waiting):
+            cameras = self._cameras(args)
+            try:
+                images = self.frames.select(cameras, at)
+            except HttpError as exc:
+                if not waiting and not requested:
+                    raise
+                result['observation_error'] = str(exc)
+        if requested:
+            try:
+                if not self.poses:
+                    raise HttpError(503, '双臂姿态采集未启用')
+                pose = self.poses.select(at)
+                if images:
+                    pose['camera_skew_ms'] = {image['camera']: round((pose['received_at']-image['received_at'])*1000)
+                                              for image in images}
+                if args.get('include_arm_state'):
+                    arms = {side: {k: v for k, v in arm.items() if k != 'geometry'}
+                            for side, arm in pose['arms'].items()}
+                    view = {k: v for k, v in (pose['head_view'] or {}).items() if k != 'corners_mm'}
+                    result['arm_state'] = dict(pose, arms=arms, head_view=view or None)
+                if args.get('include_arm_render'):
+                    try:
+                        images.append(render_pose(pose))
+                    except OSError as exc:
+                        raise HttpError(503, f'双臂骨架图生成失败。{exc}') from exc
+            except HttpError as exc:
+                result['arm_pose_error'] = str(exc)
+                if not waiting and not images and 'arm_state' not in result:
+                    raise
+        if images:
+            result['frames'] = images
+        return result
 
     def _analyze(self, args, cancelled):
         frames = self._images(args)
@@ -348,18 +400,12 @@ class Task:
         if tool == 'monitor_manage':
             return self.manage(args)
         if tool == 'monitor_wait':
-            result = self.wait(args, gone)
-            if 'cameras' in args:
-                try:
-                    result['frames'] = self._images(args)
-                except HttpError as exc:
-                    result['observation_error'] = str(exc)
-            return result
+            return self._observe(args, self.wait(args, gone), waiting=True)
         if tool in ('wam_finish', 'wam_status'):
             return self.wam(args, tool == 'wam_finish')
         if tool == 'observe_robot':
-            fields(args, 'cameras', 'event_id', 'offset_s')
-            return dict(frames=self._images(args), **self.status(0))
+            fields(args, 'cameras', 'event_id', 'offset_s', *POSE_FLAGS)
+            return self._observe(args, self.status(0))
         if tool == 'analyze_scene':
             fields(args, 'cameras', 'event_id', 'offset_s', 'goal', 'provider')
             if args.get('provider') not in observation.providers():
@@ -369,7 +415,7 @@ class Task:
         if tool == 'monitor_status':
             return self.status()
         if tool == 'monitor_capabilities':
-            return dict(cameras=list(self.frames.history), time_source='host_receive', providers=observation.providers(),
+            return dict(cameras=list(self.frames.history), arm_pose=self.poses is not None, time_source='host_receive', providers=observation.providers(),
                         triggers=['interval', 'gripper', 'no_progress', 'visual', 'wam_ended'],
                         finish='chunk_boundary', levels=LEVELS)
         raise HttpError(400, '未知监控工具')

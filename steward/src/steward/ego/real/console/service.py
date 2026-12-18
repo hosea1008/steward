@@ -180,6 +180,16 @@ class Console:
                 raise HttpError(503, '未收到有效的实时画面')
             return frame[0]
 
+    def arm_pose(self, generation):
+        """Read the active generation's passive cache without touching either arm."""
+        with self.lock:
+            if self.phase != 'connected' or generation != self.generation or not self.agent:
+                raise HttpError(409, '设备连接已切换')
+            stream = self.agent.motion.poses
+            if stream is None:
+                raise HttpError(503, '此配置未提供双臂几何参数')
+            return stream.select()
+
     def state(self, since=0):
         """Describe read-only connectivity separately from agent and motion readiness."""
         with self.lock:

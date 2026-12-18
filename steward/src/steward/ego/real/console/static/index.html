@@ -33,6 +33,28 @@
         <div class="section-title"><h2 data-i18n="cameras"></h2><span id="camera-count" class="muted"></span><span class="spacer"></span><span class="muted" id="camera-rate"></span></div>
         <div id="cameras" class="camera-grid"></div>
       </section>
+      <section class="card pose-card" id="pose-card" hidden>
+        <div class="section-title">
+          <h2 data-i18n="poseTitle"></h2><span id="pose-live" class="pill"></span>
+          <span class="spacer"></span>
+          <div class="pose-controls">
+            <button type="button" data-view="iso" data-i18n="poseIso" aria-pressed="true"></button>
+            <button type="button" data-view="top" data-i18n="poseTop" aria-pressed="false"></button>
+            <button type="button" data-view="left" data-i18n="poseLeft" aria-pressed="false"></button>
+            <button type="button" data-view="right" data-i18n="poseRight" aria-pressed="false"></button>
+            <button type="button" id="pose-reset" data-i18n="poseReset"></button>
+          </div>
+        </div>
+        <div class="pose-layout">
+          <div class="pose-plot">
+            <canvas tabindex="0" id="arm-canvas" data-label="poseCanvas"></canvas>
+            <span class="pose-legend" data-i18n="poseLegend"></span>
+            <span id="pose-error" role="status"></span>
+          </div>
+          <div class="pose-stats" id="pose-stats"></div>
+        </div>
+        <div class="pose-foot muted"><span data-i18n="poseNote"></span><span id="pose-spacing"></span></div>
+      </section>
       <section class="card">
         <div class="section-title"><h2 data-i18n="connections"></h2><span class="muted" data-i18n="connectionHint"></span></div>
         <div id="devices" class="device-grid"></div>

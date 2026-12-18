@@ -136,6 +136,21 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 主 Agent 直接看图时，所选画面会作为 DSH 附件记录并随会话发送给模型。辅助分析将画面和观察目标发送到选定后端，请求与结果保存在 `wam.log_dir/observations/<任务 ID>/<证据 ID>/`，应按现场数据要求保护和清理。日志留存独立于监控任务的生命周期。
 
+### 实时双臂姿态
+
+加载带有 `arm_pose` 的真机配置后，控制台以约 20 Hz 被动接收两路 CAN 的六个关节角和夹爪开度。两侧反馈的接收跨度最多 50 ms，最近 200 帧保存在内存中，断开配置时清空。显示和采样不申请运动控制权，不调用模型，也不会唤醒主 Agent。网页以约 10 Hz 读取当前连接的 `GET /api/arms/pose?generation=…`。默认斜视和复位视角均从机器人左后方观察，可拖动旋转、滚轮缩放或切换预设视角。蓝色为左臂，橙色为右臂，白色箭头表示夹爪朝向，绿色为头部相机及估算视野。
+
+`monitor_capabilities.arm_pose` 表示已配置采集。主 Agent 调用 `observe_robot` 或 `monitor_wait` 时可独立选择以下两项，默认均关闭。
+
+- `include_arm_state=true` 返回 `arm_state`，包括关节角（度）、开度（毫米）、估算夹持中心（TCP）、指向、相对肩部高度、距镜头距离、两夹持点间距和近期变化。仅请求状态即可用文本判断姿态。
+- `include_arm_render=true` 从同一帧生成一张四视图骨架图，含斜视、俯视和左右臂侧视。需要同时观察现场时显式传入 `cameras`，例如 `{"include_arm_state":true,"include_arm_render":true,"cameras":"head,right_wrist"}`。不带姿态选项时，`observe_robot` 默认看头部，`monitor_wait` 默认不取图。
+
+`monitor_wait` 返回时取最新反馈。要回看事件时刻，用 `observe_robot` 传 `event_id` 和可选的 `offset_s`。当前姿态最长允许 300 ms 延迟，历史采样须在目标前后 150 ms 内。缺少匹配样本时不会用当前值代替。联合观测中的 `camera_skew_ms` 为姿态接收时刻减去各相机接收时刻。出现部分失败时检查 `arm_pose_error` 和 `observation_error`，等待结果仍保留事件及 WAM 终态。
+
+[设备配置](configs/agilex-cobot-magic.json)使用随升降平台移动的坐标系，原点在两底座轴心连线的中点，安装面高度为零，XYZ 依次向前、向左、向上。底座间距 612 mm，左右夹持中心沿法兰局部 Z 轴前移 145 mm。头部位置取 [17.94, 0, 615] mm，水平位置沿用[原厂安装点](https://raw.githubusercontent.com/agilexrobotics/mobile_aloha_sim/split_aloha/split_aloha_mid_360/urdf/split_aloha_mid_360.xacro)相对[双臂底座](https://raw.githubusercontent.com/agilexrobotics/mobile_aloha_sim/split_aloha/split_aloha_mid_360/urdf/split_aloha_mid_360_with_piper.xacro)的标称偏移。改装后的光轴从竖直向下往前偏约 40°，`head_angles_deg` 按左偏角和相对水平的下俯角填写 [0, 50]。视野采用现场 640×480 RGB 内参，假定无横滚，忽略畸变和遮挡。图中视锥画到 700 mm 深处，`tcp_in_head_frustum` 只判断夹持中心是否投影在画幅内，不限制远端深度。
+
+`thresholds_mm` 控制空间描述。默认以高于或低于肩部 120 mm 区分抬高和低位，低位且向下至少 30° 标为下探。前向坐标 ≥400 mm 标为前伸，≤240 mm 标为收回。估算骨架距镜头 ≤200 mm 标为靠近镜头，两夹持点间距 ≤150 mm 标为接近。趋势比较约 0.30–0.45 秒前的反馈，变化达到 12 mm 才标注方向。无可比较样本时趋势为 null。这些几何估算只辅助理解姿态，无法证明实际可见、净空、离地高度或持物成功。
+
 ### WAM 执行和停止
 
 `wam_start` 复用 `wam_operate` 的全部参数和串行运动限制，立即返回操作 ID。随后调用 `monitor_wait` 并传入该 ID。`wam_status` 可随时查询进度。模型推理和等待期间 WAM 连续执行，遇到监控事件不会自动暂停。判定已完成或需要正常收尾时调用 `wam_finish`，再等待终态。`finishing` 仅表示已请求结束，已经开始的 chunk 可以继续执行。只有 Cosmos 客户端确认到达边界才报告 `finish_reason=chunk_boundary`，先耗尽预算则为 `budget`。客户端缺少 `before_round` 时会在设备连接前拒绝监控式调用。
@@ -145,7 +160,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 ## 不移动真机的验证
 
 ```sh
-PYTHONPATH=steward/src python3 -m pytest --noconftest -q steward/tests/test_real_monitoring.py steward/tests/test_real_motion.py steward/tests/test_real_console.py steward/tests/test_real_skills.py
+PYTHONPATH=steward/src python3 -m pytest --noconftest -q steward/tests/test_real_arm_pose.py steward/tests/test_real_monitoring.py steward/tests/test_real_motion.py steward/tests/test_real_console.py steward/tests/test_real_skills.py
 pnpm --dir steward/dsh run build
 STEWARD_PYTHON=python3 node --test steward/dsh/test/ego-motion.test.mjs
 node --check steward/src/steward/ego/real/console/static/app.js

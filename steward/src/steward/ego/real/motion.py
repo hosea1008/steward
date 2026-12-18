@@ -88,6 +88,7 @@ class Motion:
         self.last_fault_clear = None
         self.readers = {}
         self.frames = observation.Frames(config)
+        self.poses = None
         self.task = None
         self.pending_turn = False
         self.http = JsonServer({
@@ -311,7 +312,7 @@ class Motion:
                 raise HttpError(409, '真机执行器正在关闭或仍有动作未结束')
             if self.task:
                 raise HttpError(409, '上一个任务尚未结束')
-            self.task = monitoring.Task(self.config, self.frames)
+            self.task = monitoring.Task(self.config, self.frames, self.poses)
             self.accepting = True
             self.cancel.clear()
 

@@ -42,7 +42,11 @@ test('console native calls carry tool descriptions and the saved context on ever
       requests.push({ path: req.url, ...body })
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(req.url === '/state' ? { mode: 'fake', map_name: 'fixture-map', fault_id: 'fixture-fault', fault: {error: 'fixture failure'} }
-        : ['observe_robot', 'monitor_wait'].includes(body.tool) ? {frames: [{camera: 'head', frame_id: 'test-frame', jpeg}]}
+        : body.tool === 'monitor_wait' ? {frames: [{camera: 'head', frame_id: 'test-frame', jpeg},
+            {camera: 'arm_skeleton', kind: 'estimated_geometry', jpeg}], arm_state: {tcp_spacing_mm: 612}}
+        : body.tool === 'observe_robot' && body.arguments.include_arm_render
+          ? {frames: ['head', 'left_wrist', 'right_wrist', 'arm_skeleton'].map(camera => ({camera, jpeg}))}
+        : body.tool === 'observe_robot' ? {arm_state: {frame: 'lift_mount_midpoint', arms: {left: {gripper_mm: 61}}}}
         : body.tool === 'wam_start' ? {operation_id: '0123456789abcdef0123', state: 'running'}
         : body.tool === 'control_gripper' ? gripperResult
         : req.url === '/list-arms-positions' ? poseList
@@ -59,7 +63,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.deepEqual(request.tools.map(t => t.function.name).sort(), toolNames)
       const step = modelRequests.length
       modelRequests.push(request)
-      assert.ok(step <= 24)
+      assert.ok(step <= 25)
       const currentUser = request.messages.filter(m => m.role === 'user' && typeof m.content === 'string'
         && m.content.includes('当前任务上下文')).at(-1)?.content
       assert.ok(currentUser)
@@ -101,14 +105,23 @@ test('console native calls carry tool descriptions and the saved context on ever
       calls[17] = { name: 'monitor_capabilities', arguments: {} }
       calls[18] = { name: 'monitor_manage', arguments: {action: 'start', goal: '识别模拟物料'} }
       calls[19] = { name: 'wam_start', arguments: {prompt: 'fixture', max_chunks: 2, timeout_s: 30} }
-      calls[20] = { name: 'monitor_wait', arguments: {cameras: 'head', operation_id: '0123456789abcdef0123'} }
-      calls[21] = { name: 'observe_robot', arguments: {cameras: 'head'} }
+      calls[20] = { name: 'monitor_wait', arguments: {cameras: 'head', include_arm_state: true, include_arm_render: true, operation_id: '0123456789abcdef0123'} }
+      calls[21] = { name: 'observe_robot', arguments: {include_arm_state: true} }
       calls[22] = { name: 'wam_finish', arguments: {operation_id: '0123456789abcdef0123'} }
       calls[23] = { name: 'wam_status', arguments: {operation_id: '0123456789abcdef0123'} }
+      calls[24] = { name: 'observe_robot', arguments: {cameras: 'head,left_wrist,right_wrist', include_arm_render: true} }
+      if (step === 25) {
+        const raw = JSON.stringify(request.messages)
+        assert.match(raw, /right_wrist/)
+        assert.ok((raw.match(/data:image\/jpeg;base64,/g) ?? []).length >= 4)
+      }
       if (step === 21 || step === 22) {
         const raw = JSON.stringify(request.messages)
         if (!raw.includes('data:image/jpeg;base64,')) throw new Error('Missing observation: ' + raw.slice(-650))
         assert.match(raw, /test-frame/)
+        assert.match(raw, /arm_skeleton/)
+        assert.match(raw, /tcp_spacing_mm/)
+        if (step === 22) assert.match(raw, /lift_mount_midpoint/)
       }
       const call = step === 15 ? {name: 'skill', arguments: {name: 'factory-wam-operation'}} : calls[step]
       if (step === 16) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool')), /编辑后的模拟规程标记/)
@@ -147,8 +160,8 @@ test('console native calls carry tool descriptions and the saved context on ever
     'http://127.0.0.1:' + runtime.address().port, 'http://127.0.0.1:' + gateway.address().port,
   ], { env: { ...env, PYTHONPATH: join(root, 'src') }, timeout: 75000 }).catch(error => { throw failure || error })
   if (failure) throw failure
-  assert.equal(modelRequests.length, 25)
-  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'observe_robot', 'wam_finish', 'wam_status'])
+  assert.equal(modelRequests.length, 26)
+  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'observe_robot', 'wam_finish', 'wam_status', 'observe_robot'])
   const transcript = JSON.parse(stdout)
   assert.equal(transcript.first.agents.robot.sessionId, transcript.second.agents.robot.sessionId)
   assert.notEqual(transcript.second.agents.robot.sessionId, transcript.third.agents.robot.sessionId)
