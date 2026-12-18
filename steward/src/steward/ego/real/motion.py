@@ -13,6 +13,7 @@ import threading
 import time
 
 from steward.net import CancellableHandler, HttpError, JsonServer
+from . import monitoring, observation
 from .drivers import arm_position, arm_restore
 from .drivers.navigation import (Navigation, NavigationError, LINEAR_SPEED_M_S, ANGULAR_SPEED_RAD_S,
                                  MAX_LINEAR_SPEED_M_S, MAX_ANGULAR_SPEED_RAD_S)
@@ -86,8 +87,13 @@ class Motion:
         self.fault_tool = None
         self.last_fault_clear = None
         self.readers = {}
+        self.frames = observation.Frames(config)
+        self.task = None
+        self.pending_turn = False
         self.http = JsonServer({
             ('POST', '/state'): lambda q, b: self._request(b, lambda: self.state()),
+            ('POST', '/monitor'): CancellableHandler(lambda q, b, gone: self._request(
+                b, lambda: self.monitor(b.get('tool'), b.get('arguments'), gone))),
             ('POST', '/execute'): CancellableHandler(lambda q, b, gone: self._request(
                 b, lambda: self.execute(b.get('tool'), b.get('arguments'), gone))),
             ('POST', '/stop'): lambda q, b: self._request(b, self.stop),
@@ -119,7 +125,8 @@ class Motion:
                                'load_arms_default_percent': arm_restore.DEFAULT_SPEED_PERCENT,
                                'load_arms_max_percent': arm_restore.MAX_SPEED_PERCENT,
                                'lift_rpm': LiftController.MOTOR_RPM, 'lift_height_mm': [0, 750]},
-                    'tools': ['navigate_to_pose', 'lift_move', 'clear_motion_fault', 'get_navigation_state', 'wam_operate', 'arms_zero', 'control_gripper', 'record_arms_position', 'list_arms_positions', 'load_arms_position', 'move_for_duration'],
+                    'monitoring': self.task.status() if self.task else None,
+                    'tools': [*monitoring.TOOLS, 'navigate_to_pose', 'lift_move', 'clear_motion_fault', 'get_navigation_state', 'wam_operate', 'arms_zero', 'control_gripper', 'record_arms_position', 'list_arms_positions', 'load_arms_position', 'move_for_duration'],
                     'lift_home': 'explicit; encoder origin must be established after each motor power cycle'}
 
     def _latch_fault(self, fault, tool=None):
@@ -281,19 +288,75 @@ class Motion:
         self.emit('INFO' if ok else 'ERROR', 'arms', '双臂已使能' if ok else '双臂使能未确认，请检查现场', result)
         return result
 
+    def prepare_turn(self):
+        """Rotate private credentials before the launcher creates its profile patch."""
+        with self.lock:
+            if self.closed or self.accepting or self.task or not self.done.is_set():
+                raise HttpError(409, '上一个任务仍在执行或清理')
+            self.token = secrets.token_urlsafe(32)
+            self.pending_turn = True
+
+    def begin_prepared(self):
+        """A stop arriving during profile setup must also revoke the pending turn."""
+        with self.lock:
+            if not self.pending_turn:
+                raise HttpError(409, '任务启动已取消')
+            self.pending_turn = False
+            self.begin()
+
     def begin(self):
         """Admit one harness turn after the previous turn's requests have settled."""
         with self.lock:
             if self.closed or not self.done.is_set():
                 raise HttpError(409, '真机执行器正在关闭或仍有动作未结束')
+            if self.task:
+                raise HttpError(409, '上一个任务尚未结束')
+            self.task = monitoring.Task(self.config, self.frames)
             self.accepting = True
             self.cancel.clear()
+
+    def monitor(self, tool, args, peer_gone=lambda: False):
+        """Pin a tool request to its originating task, including pending vision requests."""
+        with self.lock:
+            task = self.task
+            if not task or not self.accepting or self.closed or peer_gone():
+                raise HttpError(409, '任务已关闭')
+            if tool == 'wam_start':
+                params = validate_arguments('wam_operate', args)
+                self._reserve('wam_start', params)
+                try:
+                    op = task.start(params['max_chunks'])
+                    threading.Thread(target=self._drive, args=('wam_operate', params, None, lambda: False, task),
+                                     name='real-wam', daemon=True).start()
+                except Exception as exc:
+                    self.active = None
+                    self.done.set()
+                    if task.operation:
+                        task.ended(dict(state='failed', error=str(exc)))
+                    raise
+                return op
+            cancelled, done = threading.Event(), threading.Event()
+            self.readers[cancelled] = done
+        try:
+            result = task.query(tool, args, lambda: cancelled.is_set() or peer_gone())
+            if cancelled.is_set() or peer_gone():
+                raise HttpError(409, '观测已取消')
+            return result
+        finally:
+            with self.lock:
+                del self.readers[cancelled]
+                done.set()
 
     def execute(self, tool, args, peer_gone=lambda: False):
         """Execute one validated operation, with no automatic retry on uncertain results."""
         args = validate_arguments(tool, args)
+        target = None
         if tool == 'load_arms_position':
             target = arm_restore.load(self.config, self.positions_dir, args['name'], args['follow_gripper'])
+        self._reserve(tool, args)
+        return self._drive(tool, args, target, peer_gone)
+
+    def _reserve(self, tool, args):
         with self.lock:
             if not self.enabled or not self.accepting or self.closed:
                 raise HttpError(409, '当前连接不接受运动命令')
@@ -303,13 +366,15 @@ class Motion:
                 raise HttpError(409, '已有动作、已取消或存在未排除故障；请检查状态')
             self.done.clear()
             self.active = {'tool': tool, 'arguments': args}
+
+    def _drive(self, tool, args, target, peer_gone, task=None):
         driver = None
         result = None
         cancelled = lambda: self.cancel.is_set() or peer_gone()
         try:
             if cancelled():
                 raise InterruptedError('调用已取消')
-            self.emit('INFO', 'motion', '开始执行 ' + tool, args)
+            self.emit('INFO', 'motion', '开始执行 ' + ('wam_start' if task else tool), args)
             if tool == 'navigate_to_pose':
                 driver = self.navigation_factory(self.config['navigation'], cancelled)
                 result = driver.navigate(args)
@@ -321,7 +386,10 @@ class Motion:
                 result = driver.execute(tool, args, target=target)
             elif tool in ('wam_operate', 'arms_zero', 'control_gripper'):
                 driver = self.arm_factory(self.config, cancelled)
-                result = driver.execute(tool, args)
+                if task:
+                    result = driver.execute(tool, args, finish=task.finish, progress=task.progress)
+                else:
+                    result = driver.execute(tool, args)
             else:
                 cfg = self.config['lift']
                 driver = self.lift_factory(cfg['port'], motor_id=cfg['motor_id'],
@@ -352,6 +420,8 @@ class Motion:
                     result = {'state': 'failed', 'physical_result': 'unknown',
                               'error': '设备关闭失败: ' + str(close_error), 'operation_result': result}
             with self.lock:
+                if task:
+                    task.ended(result or {'state': 'failed', 'physical_result': 'unknown'})
                 self.last_result = result
                 if result is None or result['state'] != 'succeeded':
                     self._latch_fault(result or {'error': '执行线程异常结束', 'physical_result': 'unknown'}, tool)
@@ -365,9 +435,13 @@ class Motion:
         with self.lock:
             self.cancel.set()
             self.accepting = False
+            self.pending_turn = False
+            task, self.task = self.task, None
             readers = list(self.readers.items())
             for cancelled, _ in readers:
                 cancelled.set()
+        if task:
+            task.close()
         for _, done in readers:
             if not done.wait(10):
                 raise HttpError(504, '设备只读连接尚未关闭')

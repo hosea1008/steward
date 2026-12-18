@@ -5,6 +5,7 @@ for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = 
 for (const node of document.querySelectorAll('[data-placeholder]')) node.placeholder = t(node.dataset.placeholder);
 for (const node of document.querySelectorAll('[data-label]')) node.setAttribute('aria-label', t(node.dataset.label));
 let profiles = [], state = null, cursor = 0, events = [], cameras = new Map(), generation = -1, busy = false, stopped = false;
+let taskOwner = null;
 let contextBase = null, contextDirty = false, contextSaving = false;
 let skillGeneration = -1, enablingArms = false;
 const skillEditors = new Map();
@@ -58,6 +59,12 @@ function resultSummary(result, status) {
   if (status === 'failed' && typeof result === 'string') return result.split('\n')[0];
   if (result && typeof result === 'object') {
     if (result.error) return String(result.error);
+    if (result.observation_error) return String(result.observation_error);
+    if (result.operation?.state === 'failed') return result.operation.error || t('failed');
+    if (result.events?.length) return result.events.map(eventText).join(' · ');
+    if (result.reason === 'timeout') return t('monitorTimeout');
+    if (result.operation_id && result.state) return 'WAM · ' + t(result.state);
+    if (result.evidence?.frames) return result.evidence.frames.map(f => f.camera).join(' · ');
     if (result.state === 'succeeded' && Array.isArray(result.positions)) {
       const names = result.positions.map(p => p.name).join('、');
       return [names || t('noArmPositions'), result.warning].filter(Boolean).join(' · ');
@@ -104,7 +111,7 @@ function renderTools(agent) {
     load_arms_position: ['toolLoadArms', 'toolLoadArmsDetail'],
     clear_motion_fault: ['toolClearFault', 'toolClearFaultDetail'], get_navigation_state: ['toolNavigationState', 'toolNavigationStateDetail']};
   container.replaceChildren(...names.map(name => {
-    const label = labels[name], row = el('article', 'device tool-card'), heading = el('div', 'device-head', label ? t(label[0]) : name);
+    const label = labels[name] || (t(name+'Detail') !== name+'Detail' ? [name, name+'Detail'] : null), row = el('article', 'device tool-card'), heading = el('div', 'device-head', label ? t(label[0]) : name);
     heading.append(el('span', 'pill good', t('toolRegistered')));
     row.append(heading, el('div', 'device-address', name));
     if (label) row.append(el('p', 'device-detail', t(label[1])));
@@ -267,10 +274,35 @@ function render(s) {
   renderChat(s.agent);
   renderTools(s.agent); renderSkills(s.agent); renderAgentContext(s.agent);
 }
+function eventText(event) {
+  return [t(event.kind), event.side && t(event.side), event.source && t(event.source),
+    event.to_mm != null && event.to_mm + ' mm', event.evidence || event.error].filter(Boolean).join(' · ');
+}
+function renderMonitoring(agent) {
+  const node = $('monitor'), data = agent.motion?.monitoring;
+  node.hidden = !agent.busy || data === undefined;
+  if (node.hidden) return;
+  const signature = JSON.stringify(data);
+  if (node.dataset.signature === signature) return;
+  node.dataset.signature = signature;
+  const op = data?.operation, policy = data?.monitor;
+  node.replaceChildren(el('p', 'warning', t('monitorOffline')));
+  if (!policy && !op) return;
+  const title = [t('monitorTitle'), policy?.provider, op && 'WAM ' + op.completed_chunks + '/' + op.max_chunks,
+    op && t(op.state)].filter(Boolean).join(' · ');
+  node.append(el('strong', '', title));
+  if (policy) node.append(el('p', '', policy.goal));
+  for (const message of Object.values(data.observer_errors || {})) node.append(el('p', 'warning', message));
+  for (const e of (data.recent || []).slice(-3).reverse()) {
+    node.append(el('p', ['CRITICAL','DECISION_REQUIRED'].includes(e.level) ? 'warning' : '',
+      time(e.time) + ' · ' + eventText(e)));
+  }
+}
 function renderChat(agent) {
+  renderMonitoring(agent);
   $('agent-status').textContent = !agent.connected ? t('agentPending') : agent.busy ? t('agentBusy') : t('agentReady');
   renderChatHint(agent);
-  $('send').disabled = busy || state.enabling_arms || !agent.connected || agent.busy;
+  $('send').disabled = busy || Boolean(taskOwner) || state.enabling_arms || !agent.connected || agent.busy;
   $('stop-agent').disabled = busy || !agent.connected || !agent.busy;
   $('new-session').disabled = busy || state.enabling_arms || !agent.connected || agent.busy;
   const container = $('messages'), atBottom = !$('panel-conversation').hidden && container.scrollHeight-container.scrollTop-container.clientHeight < 60;
@@ -284,7 +316,7 @@ function renderChat(agent) {
     if (!node) { node = el('div', `chat-entry ${entry.role}`); node.id = id; container.append(node); }
     node.dataset.entry = signature;
     const result = entry.role === 'tool' ? toolResult(entry) : null;
-    const failed = ['failed', 'error'].includes(entry.status) || result?.state === 'failed';
+    const failed = ['failed', 'error'].includes(entry.status) || result?.state === 'failed' || result?.operation?.state === 'failed';
     node.classList.toggle('tool-failed', entry.role === 'tool' && failed);
     node.replaceChildren(el('div', 'chat-label', `${time(entry.t)} · ${t(entry.role)}${entry.tool ? ' · '+entry.tool : ''}${entry.status ? ' · '+t(failed ? 'failed' : entry.status) : ''}`));
     if (entry.role === 'tool') {
@@ -366,10 +398,15 @@ $('follow').onclick = () => { $('follow').setAttribute('aria-pressed', $('follow
 $('composer').onsubmit = async e => {
   e.preventDefault();
   const text = $('message').value.trim();
-  if (!text || busy || !state?.agent.connected || state.enabling_arms || state.agent.busy) return;
+  if (!text || busy || taskOwner || !state?.agent.connected || state.enabling_arms || state.agent.busy) return;
   busy = true; $('send').disabled = true;
-  try { await api('/api/chat', {text}); $('message').value = ''; error(''); }
-  catch (e) { error(e.message); }
+  const owner = Array.from(crypto.getRandomValues(new Uint8Array(16)), v => v.toString(16).padStart(2, '0')).join('');
+  taskOwner = state.agent.motion?.monitoring === undefined ? null : owner;
+  try {
+    await api('/api/chat', {text, generation, owner});
+    $('message').value = ''; error('');
+  }
+  catch (e) { leaveTask(); error(e.message); }
   finally { busy = false; }
 };
 $('stop-agent').onclick = () => action('/api/chat/stop', {});
@@ -408,7 +445,20 @@ $('context-form').onsubmit = async event => {
     if (epoch === generation) { $('context-error').textContent = e.message; $('context-error').hidden = false; }
   } finally { contextSaving = false; if (state) renderAgentContext(state.agent); }
 };
-window.addEventListener('pagehide', () => { stopped = true; for (const c of cameras.values()) { c.controller?.abort(); if(c.url) URL.revokeObjectURL(c.url); } });
+function leaveTask() {
+  if (taskOwner) navigator.sendBeacon('/api/chat/leave', JSON.stringify({owner: taskOwner}));
+  taskOwner = null;
+}
+window.addEventListener('offline', leaveTask);
+setInterval(async () => {
+  const owner = taskOwner;
+  if (!owner || stopped) return;
+  try {
+    const result = await api('/api/chat/heartbeat', {owner});
+    if (!result.active && taskOwner === owner && !busy) taskOwner = null;
+  } catch (e) { if (taskOwner === owner) error(e.message); }
+}, 1000);
+window.addEventListener('pagehide', () => { leaveTask(); stopped = true; for (const c of cameras.values()) { c.controller?.abort(); if(c.url) URL.revokeObjectURL(c.url); } });
 window.addEventListener('pageshow', e => { if(e.persisted) location.reload(); });
 async function start() {
   try {

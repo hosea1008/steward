@@ -256,6 +256,9 @@ def test_cosmos_execution_preserves_prompt_budget_and_reports_unverified_task(mo
     monkeypatch.setitem(sys.modules,'cosmos_framework.inference.causal_action.piper_protocol',
         SimpleNamespace(CosmosProtocol=lambda *a:object(),RunReport=Report,run_loop=run_loop))
     resources=[]
+    with pytest.raises(RuntimeError, match='before_round'):
+        cosmos.execute(config(), WAM, str(tmp_path), resources, lambda: None, monitored=True)
+    assert not calls and not resources
     result=cosmos.execute(config(),WAM,str(tmp_path),resources,lambda:None)
     assert calls.index('handshake') < calls.index('enable')
     assert result['execution_complete'] and result['task_success']=='unknown'

@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.2-alpha.2/steward-console-heartbeat/guide.md
+/:
+  en: 033486874d1e12cf
+  zh: 4050fba619d147e8
+/keep-the-steward-real-console-open-during-a-task:
+  en: 66f9f711c2314592
+  zh: dfbc71abbc4c8026
+/keep-the-steward-real-console-open-during-a-task/change:
+  en: 0587d828dfa02ead
+  zh: b3934d83cc1fa93b
+/keep-the-steward-real-console-open-during-a-task/migration:
+  en: 7a2b8f840117b530
+  zh: 0fe4a922935978dd

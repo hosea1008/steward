@@ -1,19 +1,20 @@
 /** Console Motion HTTP adapter for ctx.ego; registering a provider does not register model tools. */
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import type { EgoManipulation, EgoMotion, EgoNavigation, JsonObject } from '@steward/dsh-ego'
+import type { EgoManipulation, EgoMonitoring, EgoMotion, EgoNavigation, JsonObject } from '@steward/dsh-ego'
 import { EgoRuntimeClient, type Config as EgoClientConfig } from '@steward/dsh-ego-runtime-client'
 import { baseUrl, requestJson } from '@steward/http-json'
 
 /** Runtime connection with a private credential, never a model tool argument. */
 export interface Config extends EgoClientConfig {
   token: string
+  monitoring?: boolean
 }
 
 export const name = 'steward-ego-motion-provider'
 export const Config: z<Config> = z.intersect([
   EgoRuntimeClient.Config,
-  z.object({ token: z.string().required() }),
+  z.object({ token: z.string().required(), monitoring: z.boolean().default(false) }),
 ])
 
 /** Publish the robot service for the console's native motion tools.
@@ -29,6 +30,7 @@ export function apply(ctx: Context, config: Config): void {
  */
 class MotionClient extends EgoRuntimeClient {
   readonly manipulation: EgoManipulation
+  declare readonly monitoring?: EgoMonitoring
   readonly motion: EgoMotion
   readonly navigation: EgoNavigation
   private readonly endpoint: string
@@ -42,6 +44,9 @@ class MotionClient extends EgoRuntimeClient {
     super(ctx, config)
     this.endpoint = endpoint
     this.token = config.token
+    if (config.monitoring) {
+      this.monitoring = (tool, args, signal) => this.request('/monitor', { tool, arguments: args }, signal)
+    }
     this.navigation = {
       readState: (request, signal) => this.request('/navigation-state', { arguments: request }, signal),
     }

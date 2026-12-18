@@ -189,7 +189,7 @@ def test_console_routes_only_operator_messages_and_stops_agent_before_unload(mon
         wait_for(lambda: c.state()['phase'] == 'connected')
         c.emit('DEBUG', 'fixture', 'diagnostic only')
         assert c.state()['agent']['messages'] == []
-        assert call('POST', http.url+'/api/chat', {'text': '只读任务'})['accepted']
+        assert call('POST', http.url+'/api/chat', {'text': '只读任务', 'generation': c.generation, 'owner': 'a'*32})['accepted']
         assert call('POST', http.url+'/api/chat/stop', {})['active'] is None
         generation = c.state()['generation']
         with pytest.raises(HttpError, match='切换'):

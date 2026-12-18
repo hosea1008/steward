@@ -1,0 +1,348 @@
+"""Task supervision with synthetic feedback, local HTTP fixtures and no robot connections."""
+from contextlib import contextmanager
+import json
+import threading
+import time
+
+import pytest
+
+from steward.ego.real import observation
+from steward.ego.real.console import service
+from steward.ego.real.console.config import DEFAULT_CONFIG_DIR, load_configs
+from steward.ego.real.console.server import make_server
+from steward.ego.real.drivers.cosmos import ChunkControl, completion
+from steward.ego.real.monitoring import Task
+from steward.ego.real.motion import Motion
+from steward.net import HttpError, JsonServer, call
+
+WAM = dict(prompt='fixture', max_chunks=4, timeout_s=10)
+POLICY = dict(action='start', goal='fixture', gripper=False)
+
+
+def config():
+    return load_configs(DEFAULT_CONFIG_DIR)['agilex-cobot-magic']
+
+
+def wait_for(check):
+    deadline = time.monotonic() + 3
+    while not check():
+        assert time.monotonic() < deadline
+        time.sleep(.01)
+
+
+@contextmanager
+def task_fixture():
+    cfg = config()
+    task = Task(cfg, observation.Frames(cfg))
+    try:
+        yield task
+    finally:
+        task.close()
+        assert not any(w.is_alive() for w in task.workers)
+
+
+def test_event_wait_deduplicates_gripper_travel_and_reads_historical_images(monkeypatch):
+    with task_fixture() as task:
+        monkeypatch.setattr(task, '_grippers', lambda *unused: None)
+        task.manage(dict(POLICY, gripper=True))
+        task.frames.update_health({'head': True})
+        task.frames.received('head', b'event')
+        task.gripper('right', 58, 'measured')
+        task.gripper('right', 56, 'measured')
+        assert not task.pending
+        task.gripper('right', 54, 'measured')
+        task.gripper('right', 45, 'measured')
+        task.gripper('right', 41, 'commanded')
+        task.gripper('right', 46, 'commanded')
+        result = task.wait({}, lambda: False)
+        assert [e['kind'] for e in result['events']] == ['gripper_closing', 'gripper_opening']
+        assert result['grippers']['right_measured']['mm'] == 45
+        assert not task.pending
+        time.sleep(.02)
+        task.frames.received('head', b'current')
+        args = {'event_id': result['events'][0]['id']}
+        assert task.query('observe_robot', args, lambda: False)['frames'][0]['jpeg'] == 'ZXZlbnQ='
+        assert task.query('observe_robot', {}, lambda: False)['frames'][0]['jpeg'] != 'ZXZlbnQ='
+        task.frames.update_health({'head': False})
+        with pytest.raises(HttpError):
+            task.query('observe_robot', {}, lambda: False)
+
+
+def test_monitor_rules_timeout_update_stop_and_supersession():
+    with task_fixture() as task:
+        with pytest.raises(HttpError):
+            task.manage(dict(POLICY, interval_s=0))
+        with pytest.raises(HttpError):
+            task.manage(dict(POLICY, cameras='file:///tmp/foo'))
+        task.manage(dict(POLICY, wake_attention=False, timeout_s=1))
+        task._publish('fixture', 'ATTENTION')
+        assert task.wait({'timeout_s': .1}, lambda: False)['reason'] == 'timeout'
+        result = task.wait({'timeout_s': 2}, lambda: False)
+        assert result['events'][0]['kind'] == 'no_progress'
+        task.manage(dict(action='update', wake_attention=True, idle_interval_s=1, timeout_s=5))
+        assert task.wait({'timeout_s': 2}, lambda: False)['events'][0]['kind'] == 'inspection_due'
+        task.manage(dict(action='stop'))
+        with pytest.raises(HttpError):
+            task.wait({}, lambda: False)
+
+
+def test_asynchronous_motion_exclusive_and_normal_finish_distinct_from_cancellation():
+    class Worker:
+        def __init__(self, cfg, cancelled):
+            self.cancelled = cancelled
+
+        def execute(self, tool, args, *, finish, progress):
+            progress(dict(completed_chunks=1))
+            assert finish.wait(2)
+            assert not self.cancelled()
+            return completion(dict(status='complete', completed_chunks=2), 4, True)
+
+        def close(self):
+            pass
+
+    m = Motion(config(), lambda *a: None, arm_factory=Worker)
+    try:
+        m.begin()
+        def invoke(tool, args):
+            return call('POST', m.http.url+'/monitor', dict(token=m.token, tool=tool, arguments=args))
+        invoke('monitor_manage', POLICY)
+        operation = invoke('wam_start', WAM)
+        op = {'operation_id': operation['operation_id']}
+        assert operation['state'] == 'running'
+        with pytest.raises(HttpError):
+            invoke('wam_start', WAM)
+        with pytest.raises(HttpError):
+            m.execute('arms_zero', {'timeout_s': 30})
+        with pytest.raises(HttpError):
+            invoke('wam_finish', {'operation_id': 'stale'})
+        assert invoke('wam_finish', op)['state'] == 'finishing'
+        result = invoke('monitor_wait', op)
+        assert result['reason'] == 'ended'
+        assert result['operation']['finish_reason'] == 'chunk_boundary'
+        assert result['operation']['completed_chunks'] == 2
+        assert result['operation']['task_success'] == 'unknown'
+        assert m.state()['fault'] is None and m.state()['active'] is None
+        assert invoke('wam_finish', op)['state'] == 'succeeded'
+        m.stop()
+        assert m.state()['monitoring'] is None
+        m.begin()
+        with pytest.raises(HttpError):
+            invoke('wam_status', op)
+    finally:
+        m.close()
+
+
+def test_disabled_motion_and_worker_failure_are_visible():
+    class Failing:
+        def __init__(self, *_):
+            raise RuntimeError('fixture failure')
+    m = Motion(config(), lambda *a: None, enabled=False, arm_factory=Failing)
+    try:
+        m.begin()
+        with pytest.raises(HttpError):
+            m.monitor('wam_start', WAM)
+        m.enabled = True
+        op = m.monitor('wam_start', WAM)
+        state = m.monitor('monitor_wait', {'operation_id': op['operation_id']})
+        assert state['events'][0]['level'] == 'CRITICAL'
+        assert state['operation']['state'] == 'failed'
+        assert m.state()['fault']['error'] == 'fixture failure'
+        with pytest.raises(HttpError):
+            m.monitor('wam_start', WAM)
+    finally:
+        m.close()
+
+
+def test_stop_cancels_wam_and_unblocks_waiter():
+    class Worker:
+        def __init__(self, cfg, cancelled):
+            self.cancelled = cancelled
+        def execute(self, *a, **kw):
+            wait_for(self.cancelled)
+            return {'state': 'failed', 'physical_result': 'unknown'}
+        def close(self):
+            pass
+    m = Motion(config(), lambda *a: None, arm_factory=Worker)
+    try:
+        m.begin()
+        op = m.monitor('wam_start', WAM)
+        errors = []
+        def wait():
+            try:
+                m.monitor('monitor_wait', {'operation_id': op['operation_id']})
+            except HttpError as exc:
+                errors.append(exc.status)
+        thread = threading.Thread(target=wait)
+        thread.start()
+        wait_for(lambda: m.readers)
+        result = m.stop()
+        thread.join(2)
+        assert errors == [409]
+        assert result['monitoring'] is None and result['active'] is None and result['fault']
+    finally:
+        m.close()
+
+
+def test_cosmos_quit_ack_required_and_no_commands_in_finish_callback(tmp_path):
+    sent = []
+    control = ChunkControl(tmp_path, lambda *args: sent.append(args), lambda: None)
+    assert control.boundary(0) == 'next'
+    control.send(None, [], [], .054, .022, 'movej', True)
+    (tmp_path/'finish').touch()
+    assert control.boundary(1) == 'quit'
+    assert len(sent) == 1 and control.finished
+    rows = [json.loads(row) for row in (tmp_path/'events.jsonl').read_text().splitlines()]
+    assert rows[1]['targets_mm'] == {'left': 54, 'right': 22}
+    with pytest.raises(RuntimeError):
+        completion(dict(status='complete', completed_chunks=1), 4, False)
+    with pytest.raises(RuntimeError):
+        completion(dict(status='failed', completed_chunks=1), 4, True)
+    assert completion(dict(status='complete', completed_chunks=4), 4, False)['finish_reason'] == 'budget'
+
+
+def test_visual_observer_calls_only_selected_model_and_retains_evidence(monkeypatch, tmp_path):
+    requests = []
+    def model(query, body):
+        requests.append(body)
+        content = json.dumps({'status': 'attention', 'evidence': 'fixture'})
+        return dict(choices=[dict(message=dict(content=content))])
+    server = JsonServer({('POST', '/chat/completions'): model}, name='vision-fixture').start()
+    try:
+        monkeypatch.setenv('STEWARD_LOCAL_VLM_MODEL', 'fixture')
+        monkeypatch.setenv('STEWARD_LOCAL_VLM_BASE_URL', server.url)
+        with task_fixture() as task:
+            task.config['wam']['log_dir'] = str(tmp_path)
+            task.frames.update_health({'head': True})
+            op = task.start(2)
+            task.frames.received('head', b'test')
+            task.manage(dict(POLICY, provider='local', interval_s=.25))
+            result = task.query('monitor_wait', {'operation_id': op['operation_id'], 'timeout_s': 3, 'cameras': 'head'}, lambda: False)
+            assert result['frames'][0]['camera'] == 'head'
+            event = result['events'][0]
+            assert event['kind'] == 'visual' and event['evidence'] == 'fixture'
+            path = tmp_path/'observations'/task.id/event['evidence_id']
+            assert (path/'input.json').exists() and (path/'result.json').exists()
+            assert len(requests) == 1 and 'tools' not in requests[0]
+            assert 'data:image/jpeg' in json.dumps(requests)
+    finally:
+        server.stop()
+
+
+@pytest.mark.parametrize('leave', [True, False])
+def test_only_owner_can_keep_task_online_or_end_it(monkeypatch, leave):
+    class Agent:
+        busy = False
+        def state(self):
+            return dict(busy=self.busy)
+        def send(self, text):
+            self.busy = True
+            return dict(accepted=True)
+        def stop(self):
+            self.busy = False
+        def close(self):
+            self.stop()
+    cfg = config()
+    monkeypatch.setitem(service.BOOT_ADAPTERS, cfg['model'], lambda *_: [])
+    monkeypatch.setattr(service.Console, '_camera', lambda self, _: self.cancel.wait())
+    monkeypatch.setattr(service.Console, '_health', lambda *_: None)
+    monkeypatch.setattr(service, 'HEARTBEAT_TIMEOUT_S', .45)
+    console = service.Console({cfg['id']: cfg}, agent_factory=lambda *_: Agent())
+    server = make_server(console, 0, '127.0.0.1').start()
+    try:
+        console.load(cfg['id'])
+        wait_for(lambda: console.phase == 'connected')
+        def send(path, owner, **extra):
+            return call('POST', server.url + '/api/chat'+path, dict(owner=owner, **extra))
+        with pytest.raises(HttpError):
+            send('', 'a'*32, generation=0, text='fixture')
+        send('', 'a'*32, generation=console.generation, text='fixture')
+        assert not send('/leave', 'b'*32)['active']
+        assert not send('/heartbeat', 'b'*32)['active']
+        assert send('/heartbeat', 'a'*32)['active']
+        assert console.agent.busy
+        if leave:
+            send('/leave', 'a'*32)
+            assert not send('/heartbeat', 'a'*32)['active']
+        wait_for(lambda: not console.agent.busy)
+        send('', 'b'*32, generation=console.generation, text='fixture')
+        assert not send('/leave', 'a'*32)['active'] and console.agent.busy
+    finally:
+        server.stop()
+        console.close()
+
+
+def test_early_cancel_prevents_late_start_and_rotates_private_token():
+    m = Motion(config(), lambda *a: None, enabled=False)
+    try:
+        m.prepare_turn()
+        token = m.token
+        m.stop()
+        with pytest.raises(HttpError):
+            m.begin_prepared()
+        m.prepare_turn()
+        m.begin_prepared()
+        assert m.token != token
+        with pytest.raises(HttpError) as exc:
+            call('POST', m.http.url+'/monitor', dict(token=token, tool='monitor_status', arguments={}))
+        assert exc.value.status == 403
+    finally:
+        m.close()
+
+
+def test_wait_preserves_terminal_result_even_if_camera_is_unavailable():
+    with task_fixture() as task:
+        operation = task.start(1)
+        task.ended(completion(dict(status='complete', completed_chunks=1), 1, False))
+        result = task.query('monitor_wait', dict(operation_id=operation['operation_id'], cameras='head'), lambda: False)
+        assert result['operation']['state'] == 'succeeded'
+        assert result['observation_error'] and 'frames' not in result
+
+
+def test_old_visual_result_cannot_wake_new_monitor(monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    with task_fixture() as task:
+        def slow(policy, cancelled):
+            started.set()
+            assert release.wait(2)
+            assert cancelled()
+            return dict(status='attention', evidence='expired')
+        monkeypatch.setattr(observation, 'providers', lambda: ['local'])
+        monkeypatch.setattr(task, '_analyze', slow)
+        task.start(4)
+        task.manage(dict(POLICY, provider='local', interval_s=.25))
+        assert started.wait(2)
+        task.manage(dict(action='update', goal='replacement', provider='events', interval_s=15))
+        release.set()
+        wait_for(lambda: not task.analysis.locked())
+        assert not task.pending and 'expired' not in str(task.status())
+
+
+def test_worker_receives_boundary_request_without_termination(tmp_path):
+    import sys
+    from steward.ego.real.drivers.manipulation import ArmWorker
+
+    interpreter = tmp_path/'mock-worker'
+    interpreter.write_text(f'#!{sys.executable}\n' + """
+import json, os, sys, time
+from pathlib import Path
+request = json.loads(Path(sys.argv[-1]).read_text())
+assert request['monitored'] and request['parent_pid'] == os.getppid()
+root = Path(request['directory'])
+with (root/'events.jsonl').open('a') as events:
+    print(json.dumps({'completed_chunks': 1, 'targets_mm': {'right': 20}}), file=events)
+while not (root/'finish').exists():
+    time.sleep(.01)
+(root/'result.json').write_text(json.dumps({'state': 'succeeded', 'finish_reason': 'chunk_boundary'}))
+""")
+    interpreter.chmod(0o700)
+    cfg = config()
+    cfg['wam'].update(python=str(interpreter), log_dir=str(tmp_path))
+    finish = threading.Event()
+    received = []
+    def progress(event):
+        received.append(event)
+        finish.set()
+    result = ArmWorker(cfg, lambda: False).execute('wam_operate', WAM, finish=finish, progress=progress)
+    assert received == [dict(completed_chunks=1, targets_mm={'right': 20})]
+    assert result['state'] == 'succeeded' and result['finish_reason'] == 'chunk_boundary'

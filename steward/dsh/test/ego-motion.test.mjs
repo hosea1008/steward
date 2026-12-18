@@ -11,7 +11,8 @@ import { promisify } from 'node:util'
 import { launchProfile } from './profile-test.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
-const toolNames = ['arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'skill', 'wam_operate']
+const toolNames = ['arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'skill', 'wam_operate', 'monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait', 'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish'].sort()
+const jpeg = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAgACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ/AAAAAAAB//9k='
 const gripperResult = {state: 'succeeded', side: 'right', action: 'open', gripper_targets_um: {right: 100000},
   commanded_sides: ['right'], arrival_checked: false, physical_result: 'unverified'}
 const poseList = {state: 'succeeded', count: 1, skipped: 0, positions: [
@@ -41,6 +42,8 @@ test('console native calls carry tool descriptions and the saved context on ever
       requests.push({ path: req.url, ...body })
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(req.url === '/state' ? { mode: 'fake', map_name: 'fixture-map', fault_id: 'fixture-fault', fault: {error: 'fixture failure'} }
+        : ['observe_robot', 'monitor_wait'].includes(body.tool) ? {frames: [{camera: 'head', frame_id: 'test-frame', jpeg}]}
+        : body.tool === 'wam_start' ? {operation_id: '0123456789abcdef0123', state: 'running'}
         : body.tool === 'control_gripper' ? gripperResult
         : req.url === '/list-arms-positions' ? poseList
         : req.url === '/navigation-state' ? navigationFeedback : body.tool === 'load_arms_position' ? {state: 'succeeded', arrival_confirmed: true} : body.tool === 'move_for_duration' ? timedMoveFeedback : { state: 'succeeded', mode: 'fake' }))
@@ -56,7 +59,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.deepEqual(request.tools.map(t => t.function.name).sort(), toolNames)
       const step = modelRequests.length
       modelRequests.push(request)
-      assert.ok(step <= 17)
+      assert.ok(step <= 24)
       const currentUser = request.messages.filter(m => m.role === 'user' && typeof m.content === 'string'
         && m.content.includes('当前任务上下文')).at(-1)?.content
       assert.ok(currentUser)
@@ -95,6 +98,18 @@ test('console native calls carry tool descriptions and the saved context on ever
         { name: 'load_arms_position', arguments: {name: '准备', speed_percent: 200, follow_gripper: false} },
         { name: 'control_gripper', arguments: {side: 'right', action: 'open'} },
       ]
+      calls[17] = { name: 'monitor_capabilities', arguments: {} }
+      calls[18] = { name: 'monitor_manage', arguments: {action: 'start', goal: '识别模拟物料'} }
+      calls[19] = { name: 'wam_start', arguments: {prompt: 'fixture', max_chunks: 2, timeout_s: 30} }
+      calls[20] = { name: 'monitor_wait', arguments: {cameras: 'head', operation_id: '0123456789abcdef0123'} }
+      calls[21] = { name: 'observe_robot', arguments: {cameras: 'head'} }
+      calls[22] = { name: 'wam_finish', arguments: {operation_id: '0123456789abcdef0123'} }
+      calls[23] = { name: 'wam_status', arguments: {operation_id: '0123456789abcdef0123'} }
+      if (step === 21 || step === 22) {
+        const raw = JSON.stringify(request.messages)
+        if (!raw.includes('data:image/jpeg;base64,')) throw new Error('Missing observation: ' + raw.slice(-650))
+        assert.match(raw, /test-frame/)
+      }
       const call = step === 15 ? {name: 'skill', arguments: {name: 'factory-wam-operation'}} : calls[step]
       if (step === 16) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool')), /编辑后的模拟规程标记/)
       if (step > 2 && step < 15) assert.match(JSON.stringify(request.messages), /succeeded/)
@@ -130,10 +145,10 @@ test('console native calls carry tool descriptions and the saved context on ever
   const { stdout } = await promisify(execFile)(process.env.STEWARD_PYTHON || 'python3', [
     join(import.meta.dirname, 'fixtures/real-motion-chat.py'), home,
     'http://127.0.0.1:' + runtime.address().port, 'http://127.0.0.1:' + gateway.address().port,
-  ], { env: { ...env, PYTHONPATH: join(root, 'src') }, timeout: 75000 })
+  ], { env: { ...env, PYTHONPATH: join(root, 'src') }, timeout: 75000 }).catch(error => { throw failure || error })
   if (failure) throw failure
-  assert.equal(modelRequests.length, 18)
-  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper'])
+  assert.equal(modelRequests.length, 25)
+  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'observe_robot', 'wam_finish', 'wam_status'])
   const transcript = JSON.parse(stdout)
   assert.equal(transcript.first.agents.robot.sessionId, transcript.second.agents.robot.sessionId)
   assert.notEqual(transcript.second.agents.robot.sessionId, transcript.third.agents.robot.sessionId)
@@ -144,7 +159,7 @@ test('console native calls carry tool descriptions and the saved context on ever
     timedMoveResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'move_for_duration').text),
     navigationResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'get_navigation_state').text),
     answers: transcript.second.messages.filter(e => e.role === 'assistant').map(e => e.text),
-    newSessionMessages: transcript.third.messages.map(e => ({role: e.role, text: e.text})),
+    newSessionMessages: transcript.third.messages.filter(e => e.role !== 'tool').map(e => ({role: e.role, text: e.text})),
     contextCleared: modelRequests[15].messages.filter(m => m.role === 'user' && typeof m.content === 'string'
       && m.content.includes('当前任务上下文')).at(-1).content }
   const path = join(import.meta.dirname, 'snapshots/ego-motion.json')

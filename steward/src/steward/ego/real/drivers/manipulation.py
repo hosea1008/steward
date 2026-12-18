@@ -1,6 +1,7 @@
 """Bounded, isolated arm workers. Deployment selects adapters; tools select task parameters."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import math
 import os
@@ -85,7 +86,7 @@ class ArmWorker:
         self.process = None
         self.result = None
 
-    def execute(self, tool, args, *, target=None):
+    def execute(self, tool, args, *, target=None, finish=None, progress=None):
         cfg = self.config['wam']
         root = Path(cfg['log_dir']).expanduser().resolve()
         root.mkdir(parents=True, exist_ok=True)
@@ -94,6 +95,8 @@ class ArmWorker:
         request = {'tool': tool, 'arguments': args, 'config': self.config, 'directory': str(directory)}
         if tool == 'load_arms_position':
             request['target'] = target
+        if finish is not None:
+            request.update(monitored=True, parent_pid=os.getpid())
         request_path = directory / 'request.json'
         request_path.write_text(json.dumps(request), encoding='utf-8')
         env = dict(os.environ)
@@ -102,7 +105,9 @@ class ArmWorker:
         env['PYTHONPATH'] = os.pathsep.join([src, *cfg.get('python_paths', []), env.get('PYTHONPATH', '')])
         env.update(cfg.get('environment', {}))
         reason = None
-        with (directory / 'worker.log').open('w') as log:
+        channel = (directory / 'events.jsonl').open('w+') if finish is not None else nullcontext()
+        with channel as events, (directory / 'worker.log').open('w') as log:
+            sent = False
             if self.cancelled():
                 raise InterruptedError('机械臂调用已取消，未启动设备连接')
             self.process = subprocess.Popen([cfg['python'], '-m', 'steward.ego.real.drivers.arm_worker',
@@ -114,6 +119,17 @@ class ArmWorker:
                     reason = '调用已取消' if self.cancelled() else '机械臂执行超时'
                     self._terminate()
                     break
+                if finish is not None:
+                    if finish.is_set() and not sent:
+                        (directory / 'finish').touch()
+                        sent = True
+                    while True:
+                        pos = events.tell()
+                        line = events.readline()
+                        if not line.endswith('\n'):
+                            events.seek(pos)
+                            break
+                        progress(json.loads(line))
                 time.sleep(.05)
         try:
             result = json.loads(result_path.read_text())

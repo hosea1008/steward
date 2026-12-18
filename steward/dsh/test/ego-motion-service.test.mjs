@@ -12,6 +12,8 @@ test('motion tools use a substitute Ego service and release their registrations'
   const ctx = new Context(), definitions = new Map(), calls = []
   const controller = new AbortController()
   const record = name => async (...args) => { calls.push({ name, args }); return { state: 'succeeded' } }
+  ctx.provide('llm', {})
+  ctx.provide('attachments', {})
   ctx.provide('ego', {
     summary: record('summary'), stop: record('stop'),
     motion: { moveForDuration: record('timed-move'), navigateToPose: record('navigate'), moveLift: record('lift'), clearFault: record('clear') },

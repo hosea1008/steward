@@ -116,6 +116,41 @@ export interface LoadArmsPositionRequest {
   follow_gripper?: boolean
 }
 
+/** Read-only observation and task-scoped WAM requests supported by the real console. */
+export interface MonitorRequests {
+  monitor_capabilities: Record<string, never>
+  monitor_manage: { action: 'start' | 'update' | 'stop', goal?: string, cameras?: string,
+    gripper?: boolean, gripper_delta_mm?: number, provider?: 'events' | 'local' | 'deepseek',
+    interval_s?: number, idle_interval_s?: number, timeout_s?: number, wake_attention?: boolean }
+  monitor_wait: { operation_id?: WamId, timeout_s?: number, cameras?: string }
+  monitor_status: Record<string, never>
+  observe_robot: { cameras?: string, event_id?: number, offset_s?: number }
+  analyze_scene: MonitorRequests['observe_robot'] & { goal: string, provider: 'local' | 'deepseek' }
+  wam_start: WamOperateRequest
+  wam_finish: { operation_id: WamId }
+  wam_status: { operation_id: WamId }
+}
+
+/** Identity issued for a single asynchronous real operation. */
+export type WamId = Branded<'StewardWamId'>
+/** Validate a tool-supplied operation identity.
+ * @param value - operation_id returned by wam_start.
+ * @returns the typed operation identifier.
+ */
+export function wamId(value: string): WamId {
+  if (!/^[a-f0-9]{20}$/.test(value)) throw new EgoError('Invalid WAM operation identity')
+  return brandString<WamId>(value)
+}
+
+/** Dispatch a validated task request.
+ * @param tool - registered operation.
+ * @param args - operation-specific parameters.
+ * @param signal - caller cancellation.
+ * @returns observation or operation feedback.
+ */
+export type EgoMonitoring = <K extends keyof MonitorRequests>(
+  tool: K, args: MonitorRequests[K], signal?: AbortSignal) => Promise<JsonObject>
+
 /** Optional real-arm capability, independent of simulated skills and prediction receipts. */
 export interface EgoManipulation {
   /** Issue endpoint commands without waiting for gripper arrival.
@@ -436,6 +471,8 @@ export abstract class EgoService extends Service {
   readonly navigation?: EgoNavigation
   /** Present only when the provider supports real-arm execution. */
   readonly manipulation?: EgoManipulation
+  /** Present only on providers supporting turn-scoped observation and asynchronous WAM. */
+  readonly monitoring?: EgoMonitoring
 
   constructor(ctx: Context) {
     super(ctx, 'ego')

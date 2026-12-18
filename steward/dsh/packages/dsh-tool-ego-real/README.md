@@ -21,7 +21,7 @@ Build with `pnpm --dir steward/dsh run build` from the repository root. The reco
 1. **定义服务能力。** 在 [dsh-ego 服务定义](../dsh-ego/src/index.ts) 中声明参数、返回值和取消语义。导航和升降使用可选的 `EgoMotion` 能力，只读导航查询使用独立的可选 `EgoNavigation`；其他 provider 未实现该能力时不应伪造支持。工具插件必须在注册前检查所需能力，缺失时明确报错。新的能力不应为了复用接口而冒充 ESim 预测。
 2. **实现运行时和驱动。** 设备协议放在 `steward/src/steward/ego/real/drivers/`，地址来自设备配置，目标来自入参。在 `motion.py` 中完成参数校验和执行分派，复用当前的动作串行化、取消、超时和故障处理。只读查询使用独立连接及取消生命周期；查询失败或取消只关闭查询连接，不停止设备、不修改运动故障或覆盖动作结果，并允许故障锁定和禁用运动时诊断。设备访问前拒绝无效参数，固定限速不交给模型修改。明确何时可报告成功、停止有哪些反馈，以及通信失败后哪些结果未知。打开设备不能自动运动。
 3. **实现 provider。** 在 [motion-provider.ts](src/motion-provider.ts) 中实现服务方法，将业务参数转换成运行时请求。地址、私有 token、HTTP 路径和传输超时只放在这一层；逐层传递 `AbortSignal`，不自动重试结果不确定的动作。需要新增运行时能力时同时更新服务定义，不能让工具绕过接口补发请求。
-4. **注册模型工具。** 在 [motion.ts](src/motion.ts) 中声明 `inject: ['ego', 'tools']`，通过 `ctx.effect(() => ctx.tools.register(...))` 注册和释放工具。执行函数只调用 `ctx.ego` 暴露的方法。描述写清用途、物理效果、前提、完成证据和失败处理；参数说明写清单位、坐标系、范围、必填项和互斥关系。Harness 自动把描述和参数定义送入模型请求，代码注释不会替代工具描述。
+4. **注册模型工具。** 在 [motion.ts](src/motion.ts) 中声明 `inject: ['ego', 'tools', 'llm', 'attachments']`，通过 `ctx.effect(() => ctx.tools.register(...))` 注册和释放工具。执行函数只调用 `ctx.ego` 暴露的方法。描述写清用途、物理效果、前提、完成证据和失败处理；参数说明写清单位、坐标系、范围、必填项和互斥关系。Harness 自动把描述和参数定义送入模型请求，代码注释不会替代工具描述。
 5. **装配与展示。** 控制台的 [RealChat.patch](../../../src/steward/ego/real/console/chat.py) 为当前 Harness 实例选择一个 Ego provider 和明确的工具插件。不要同时加载仿真工具包或恢复代码执行。网页目录仍从 `Motion.state().tools` 读取，新增动作需要同步该列表；需要中文展示时补充控制台本地化文案。当前流程并非跨 Python、TypeScript 和网页的一处自动注册。
 6. **验证。** 用替代的 `ctx.ego` 实现验证工具不依赖具体 provider；验证能力缺失、取消传递、注册释放和运行时参数拒绝。运行录制会话测试，检查模型收到的工具清单与参数、执行结果和对话展示，确保没有仿真工具混入。驱动和运行时测试使用假设备，不用真实运动代替回归测试。同步更新本说明和控制台操作说明中的相关前提。
 
@@ -44,6 +44,12 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 ## 加载双臂姿态
 
 `load_arms_position` 通过 `ctx.ego.manipulation.loadArmsPosition` 进入 Motion 的 `/execute`。模型传入名称、可选插值速度（1–200 的整数，默认 100，Piper 控制器最高 100%）和可选的 `follow_gripper`。默认跟随夹爪，设为 false 时只把关节目标传给 worker。运行时按配置读取并校验一次姿态文件，将目标快照交给独立的 Piper worker，避免执行时重读文件。驱动 [arm_restore.py](../../../src/steward/ego/real/drivers/arm_restore.py) 复用录制的单帧反馈读取器以及归零的行程查询、使能流程。每个控制周期对参与运动的轴使用相同的插值进度，持续核对新鲜反馈，沿用运动互斥、取消和故障处理。`arrival_confirmed` 表示关节到位。跟随夹爪时单独读取 `gripper_arrival_confirmed`，开度偏差只产生提示，不触发急停。参数、速率和到位判据见[控制台指南](../../../src/steward/ego/real/console/README.md#加载双臂姿态)。
+
+## 任务监控和观测
+
+真机控制台通过 provider 配置 `monitoring: true` 开启可选的 `ctx.ego.monitoring`。新增操作先在 `@steward/dsh-ego` 的 `MonitorRequests` 声明参数，再在 [motion.ts](src/motion.ts) 的 `registerMonitoring` 注册工具。provider 将操作名、参数和取消信号转交给私有 `/monitor`。Python [monitoring.py](../../../src/steward/ego/real/monitoring.py) 管理任务内的事件、策略和观察线程，`TOOLS` 列表供页面展示。模型工具、运行时校验、页面文案、模拟设备测试和会话快照需同步更新。
+
+`observe_robot` 和带相机参数的 `monitor_wait` 通过 DSH attachments 保存图像，模型收到图像内容和对应元数据。主 Agent 在同一回合中消费事件。操作 ID 仅对当前回合的当前操作有效。`wam_start` 复用同步工具的参数、驱动校验和运动互斥锁。启动请求返回之后，异步操作由当前回合持有。停止策略和视觉后端配置见[真机控制台](../../../src/steward/ego/real/console/README.md#任务监控)。
 
 ## WAM 和双臂归零
 

@@ -1,6 +1,7 @@
 """Private subprocess entrypoint. Own the shared arm lock and stop before releasing devices."""
 import fcntl
 import json
+import os
 from pathlib import Path
 import signal
 import sys
@@ -61,6 +62,8 @@ def run(request):
     args = {} if recovery else resolve(request['tool'], request['arguments'])
     deadline = time.monotonic() + execution_timeout(request['tool'], args)
     def check():
+        if request.get('monitored') and os.getppid() != request['parent_pid']:
+            raise InterruptedError('控制台已退出')
         if time.monotonic() >= deadline:
             raise TimeoutError('机械臂执行超时')
     def interrupt(signum, frame):
@@ -94,7 +97,8 @@ def run(request):
                     result = go_zero(arms, args['open_grippers'], check, feedback)
             else:
                 from .cosmos import execute
-                result = execute(request['config'], args, request['directory'], resources, check)
+                result = execute(request['config'], args, request['directory'], resources, check,
+                                 monitored=request.get('monitored', False))
         except BaseException as exc:
             result = {'state': 'failed', 'error': str(exc) or type(exc).__name__, 'physical_result': 'unknown'}
             preflight_rejected = isinstance(exc, ZeroPreflightError)

@@ -1,8 +1,8 @@
 # 真机控制台
 
-控制台监听 `0.0.0.0:8400/console`，提供真机配置选择、三路实时相机、DEBUG 日志和 DeepSeek Flash 操作员对话。对话沿用仿真控制台的 Harness 会话和调用记录：模型按工具描述直接调用注册的真机工具；使用原生 function calling，不提供现场编程入口。连接诊断只显示在日志区；对话区显示操作员消息、工具名称与参数、工具返回和助手答复。WAM 通过独立双臂工具执行；对话模型仍没有相机图像理解能力。
+控制台监听 `0.0.0.0:8400/console`，提供真机配置选择、三路实时相机、DEBUG 日志和 DeepSeek Flash 操作员对话。对话沿用仿真控制台的 Harness 会话和调用记录：模型按工具描述直接调用注册的真机工具；使用原生 function calling，不提供现场编程入口。连接诊断只显示在日志区；对话区显示操作员消息、工具名称与参数、工具返回和助手答复。主 Agent 可以按需查看相机画面，或根据监控事件在同一回合内调整 WAM 操作。
 
-导航、升降、缓存状态和停止工具通过 `ctx.ego` 调用真机 provider，再访问控制台拥有的 Motion 运行时；工具层不直接连接设备或 HTTP 服务。配置只加载真机运动工具，共用 `ctx.ego` 不会自动加载仿真工具。后续开发遵循[添加真机工具的流程](../../../../../dsh/packages/dsh-tool-ego-real/README.md#添加真机工具的流程)，其中说明服务定义、provider、运行时、模型描述和测试各自的职责。
+导航、升降、缓存状态和停止工具通过 `ctx.ego` 调用真机 provider，再访问控制台拥有的 Motion 运行时；工具层不直接连接设备或 HTTP 服务。配置只加载真机工具，共用 `ctx.ego` 不会自动加载仿真工具。后续开发遵循[添加真机工具的流程](../../../../../dsh/packages/dsh-tool-ego-real/README.md#添加真机工具的流程)，其中说明服务定义、provider、运行时、模型描述和测试各自的职责。
 
 设备与接口下方的“已支持的工具”面板从当前真机运行时读取动作工具列表，可折叠查看。右侧默认显示“操作员对话”；切换到 `System prompt` 可查看实际配置的系统提示词和单独列出的首轮操作说明（Harness 在请求时追加的工具声明等内容不包含在此配置预览中）；`Task context` 可编辑和保存任务位置、物料等上下文。切换页签保留对话、任务草稿和折叠状态，不会触发模型或设备调用，停止任务按钮在三个页签中始终可见。
 
@@ -117,10 +117,35 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 新增工具的开发步骤、描述要求和验证方法见[工具包接入说明](../../../../../dsh/packages/dsh-tool-ego-real/README.md#添加真机工具的流程)。注册到当前 profile 的工具会由 Harness 自动加入后续模型请求；只增加驱动代码或网页名称不会注册模型工具。
 
+## 任务监控
+
+一条操作员指令对应一个回合。主 Agent 按技能和任务上下文决定监控目标、频率、相机和检查方式。对话区显示当前目标、WAM 完成的 chunk 数、最新事件和观察异常。每个回合最多有一组监控策略，可跨同一任务中的多个步骤更新。主 Agent 是唯一的任务决策者，辅助模型只报告观察结果。
+
+保持发起任务的浏览器页签开启。页面每秒发送心跳，关闭、刷新或离线时尝试立即通知服务端，服务端在 5 秒未收到有效心跳后请求取消。浏览器冻结或后台节流也可能触发取消。其他页面不能代为续期。停止任务、断开配置和回合退出都会清理监控和未完成动作。回合当前限时 900 秒。控制台重启不会恢复动作或监控，日志和已保存的任务上下文仍保留。
+
+**注意**　取消正在执行的机械臂动作可能触发双臂电子急停并导致下落。取消请求无法证明设备已经停稳。浏览器心跳依赖控制台进程、网络和驱动响应，现场仍需独立的硬件保护。双臂使能按钮的人工恢复操作独立于 Agent 回合。
+
+### 工具和观测
+
+- `monitor_capabilities` 返回相机和已配置的视觉后端。`monitor_manage` 的 `start`、`update`、`stop` 分别启动、更新和关闭观察。停止观察不会停止执行中的 WAM。
+- `monitor_status` 返回近期事件、策略、观察错误、夹爪和操作进度。`monitor_wait` 等待事件、结束或超时，等待期间无需轮询模型。传入 `cameras` 可在返回事件时一并查看画面。相机不可用时仍返回事件和 `observation_error`。
+- `observe_robot` 查看最新画面或按 `event_id` 和 `offset_s` 回看。相机 ID 用逗号分隔，例如 `head,right_wrist`。每路最多保留 80 张 JPEG，时间依据主机接收时刻。选择离目标时间 0.5 秒以内的帧，各路接收时间差最多 0.35 秒。相机离线、画面过期、重复帧持续超过配置时限或时间差过大会拒绝观测。快照接口没有曝光时间，无法证明传感器同步。
+- `analyze_scene` 向指定的视觉后端请求一次独立观察。可用 `STEWARD_LOCAL_VLM_BASE_URL` 和 `STEWARD_LOCAL_VLM_MODEL` 注册兼容 OpenAI Chat Completions 的本地视觉服务，密钥可放入 `STEWARD_LOCAL_VLM_KEY`。服务需支持 JPEG 数据 URL，并返回含 `status`（normal、attention 或 unknown）和 `evidence` 的 JSON 对象。未配置时不会自动转发到其他服务。
+
+默认 `events` 模式仅检测事件。夹爪触发依据双臂 CAN 开度变化和 WAM 目标变化，分别标注 measured 和 commanded。默认阈值为 3 毫米，同一方向连续变化合并。默认 WAM 执行时每 4 秒触发检查，其他阶段每 15 秒检查，连续 20 秒无新 chunk 或夹爪变化触发提醒。选用 local 或 deepseek 时按间隔进行后台视觉判断，前次请求未结束时跳过新采样。DEBUG 和 PROGRESS 不唤醒模型。ATTENTION 默认唤醒，可用 `wake_attention=false` 关闭。DECISION_REQUIRED 和 CRITICAL 始终唤醒等待。同步导航等工具仍需等调用返回才能处理已收集的事件。
+
+主 Agent 直接看图时，所选画面会作为 DSH 附件记录并随会话发送给模型。辅助分析将画面和观察目标发送到选定后端，请求与结果保存在 `wam.log_dir/observations/<任务 ID>/<证据 ID>/`，应按现场数据要求保护和清理。日志留存独立于监控任务的生命周期。
+
+### WAM 执行和停止
+
+`wam_start` 复用 `wam_operate` 的全部参数和串行运动限制，立即返回操作 ID。随后调用 `monitor_wait` 并传入该 ID。`wam_status` 可随时查询进度。模型推理和等待期间 WAM 连续执行，遇到监控事件不会自动暂停。判定已完成或需要正常收尾时调用 `wam_finish`，再等待终态。`finishing` 仅表示已请求结束，已经开始的 chunk 可以继续执行。只有 Cosmos 客户端确认到达边界才报告 `finish_reason=chunk_boundary`，先耗尽预算则为 `budget`。客户端缺少 `before_round` 时会在设备连接前拒绝监控式调用。
+
+提前正常结束不会主动归零、张爪或发送电子急停。任务效果需通过新画面验证，尤其要确认物料数量和实际持物情况。阻塞接口 `wam_operate` 保留给明确不需要中途监控的调用。故障、取消或结果未知时禁止自动重试和后续依赖动作。
+
 ## 不移动真机的验证
 
 ```sh
-PYTHONPATH=steward/src python3 -m pytest --noconftest -q steward/tests/test_real_motion.py steward/tests/test_real_console.py steward/tests/test_real_skills.py
+PYTHONPATH=steward/src python3 -m pytest --noconftest -q steward/tests/test_real_monitoring.py steward/tests/test_real_motion.py steward/tests/test_real_console.py steward/tests/test_real_skills.py
 pnpm --dir steward/dsh run build
 STEWARD_PYTHON=python3 node --test steward/dsh/test/ego-motion.test.mjs
 node --check steward/src/steward/ego/real/console/static/app.js
@@ -152,4 +177,4 @@ Python 测试使用模拟驱动，DSH 录制测试使用独立 HTTP 模型与设
 
 明确的操作指令即代表操作员已观察现场并授权执行。Agent 在参数充分、设备无故障且没有具体冲突信息时直接调用工具，不例行追问“是否安全”“通道是否清空”“是否确认执行”。可从 task context 或工具默认值确定的参数不重复询问；确实缺少必填参数时只问缺失项。
 
-工具成功后按已授权步骤继续。`task_success=unknown` 或缺少独立停稳测量只限制结果陈述，不单独触发人工确认；不得声称已观察或验证实际效果。已有观测工具时优先查询。实际执行失败、超时、故障或具体冲突仍停止依赖动作；不自动清错或重试。故障恢复所需的操作员停稳确认和检查事实不由一般运动指令替代。
+驱动返回 `task_success=unknown` 时由主 Agent 根据新画面核实结果。看不清是否抓稳或放置正确时停止依赖动作，说明缺少的证据。实际执行失败、超时、故障或具体冲突仍停止依赖动作；不自动清错或重试。故障恢复所需的操作员停稳确认和检查事实不由一般运动指令替代。

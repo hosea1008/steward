@@ -38,7 +38,12 @@ def make_server(console: Console, port: int = 8400, host: str = '0.0.0.0') -> Js
     def chat(query, body):
         if not isinstance(body, dict) or not isinstance(body.get('text'), str) or len(body['text']) > 32000:
             raise HttpError(400, '消息必须是最多 32000 字符的文本')
-        return console.chat(body['text'])
+        return console.chat(body['text'], body.get('generation'), body.get('owner'))
+
+    def heartbeat(body, leave=False):
+        if not isinstance(body, dict) or not isinstance(body.get('owner'), str):
+            raise HttpError(400, '缺少页面标识')
+        return console.heartbeat(body['owner'], leave)
 
     def context(query, body):
         if not isinstance(body, dict) or type(body.get('generation')) is not int:
@@ -74,6 +79,8 @@ def make_server(console: Console, port: int = 8400, host: str = '0.0.0.0') -> Js
         ('GET', '/api/camera/frame'): frame,
         ('POST', '/api/arms/enable'): enable_arms,
         ('POST', '/api/chat'): chat,
+        ('POST', '/api/chat/heartbeat'): lambda q, b: heartbeat(b),
+        ('POST', '/api/chat/leave'): lambda q, b: heartbeat(b, True),
         ('POST', '/api/chat/stop'): lambda q, b: console.stop_agent(),
         ('POST', '/api/chat/new'): new_session,
         ('POST', '/api/context'): context,

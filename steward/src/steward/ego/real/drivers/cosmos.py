@@ -3,6 +3,8 @@
 All task selection belongs to skills. This module owns handshake validation and
 execution glue formerly in ../agent, and uses installed Cosmos/Piper client libraries.
 """
+import inspect
+import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -62,10 +64,12 @@ def connect(cfg, expected_execute_steps=None):
         raise
 
 
-def execute(config, args, directory, resources, check):
+def execute(config, args, directory, resources, check, *, monitored=False):
     """Run a finite chunk budget. Completion does not establish grasp/place success."""
     hardware, cfg = configure(config, args, directory)
     from cosmos_framework.inference.causal_action.piper_protocol import CosmosProtocol, RunReport, run_loop
+    if monitored and 'before_round' not in inspect.signature(run_loop).parameters:
+        raise RuntimeError('当前 Cosmos 客户端缺少 before_round，无法在 chunk 边界正常结束')
     check()
     client = connect(cfg, args.get('expected_execute_steps'))
     resources.append((client, 'close'))
@@ -104,13 +108,51 @@ def execute(config, args, directory, resources, check):
     def stop_check():
         check()
         return False
-    run_loop(piper, camera, protocol, cfg, logger, smoother, hardware.send_action, stop_check, report)
+    control = ChunkControl(Path(directory), hardware.send_action, check) if monitored else None
+    run_loop(piper, camera, protocol, cfg, logger, smoother, control.send if control else hardware.send_action,
+             stop_check, report, **({'before_round': control.boundary} if control else {}))
     check()
-    if report.data['status'] != 'complete' or report.data['completed_chunks'] != cfg.max_chunks:
-        raise RuntimeError('WAM 未执行完请求的 chunk 数')
-    result = {'state': 'succeeded', 'execution_complete': True, 'task_success': 'unknown',
-              'message': 'chunk 预算执行完成；未验证抓取或放置成功，不自动归零或重试',
-              'report': report.data}
+    result = completion(report.data, cfg.max_chunks, bool(control and control.finished))
     if cfg.save_prediction_video:
         result['prediction_video'] = client.save_prediction_video(Path(directory) / 'prediction.mp4')
     return result
+
+
+class ChunkControl:
+    """A normal finish can only be accepted by Cosmos before another inference round."""
+
+    def __init__(self, directory, send, check):
+        self.directory, self.dispatch, self.check = directory, send, check
+        self.finished = False
+        self.completed = 0
+        self.targets = None
+
+    def boundary(self, completed):
+        self.check()
+        self.completed = completed
+        self.publish()
+        self.finished = (self.directory / 'finish').exists()
+        return 'quit' if self.finished else 'next'
+
+    def publish(self):
+        record = dict(completed_chunks=self.completed, targets_mm=self.targets or {})
+        with (self.directory / 'events.jsonl').open('a') as stream:
+            stream.write(json.dumps(record) + '\n')
+
+    def send(self, piper, left, right, gl, gr, mode, first):
+        self.check()
+        self.dispatch(piper, left, right, gl, gr, mode, first)
+        targets = dict(left=round(float(gl)*1000, 2), right=round(float(gr)*1000, 2))
+        if self.targets != targets:
+            self.targets = targets
+            self.publish()
+
+
+def completion(report, budget, finished):
+    """An early exit requires explicit acknowledgement from the chunk callback."""
+    count = report['completed_chunks']
+    if report['status'] != 'complete' or not (count == budget or finished and 0 <= count < budget):
+        raise RuntimeError('WAM 未执行完请求的 chunk 数')
+    return dict(state='succeeded', execution_complete=True, task_success='unknown', report=report,
+                finish_reason='chunk_boundary' if finished else 'budget',
+                message='WAM 已结束，未验证抓取或放置成功，不自动归零或重试')

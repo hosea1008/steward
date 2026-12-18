@@ -710,3 +710,11 @@ footer {
 #chat-hint p + p, #chat-hint details { margin-top: 5px; }
 #chat-hint pre { font-size: 11px; max-width: 100%; }
 .fault-reason { color: var(--bad); }
+#monitor {
+  flex:0 1 auto;
+  max-height:130px;
+  overflow:auto;
+  border-left:3px solid var(--ego);
+}
+#monitor p { margin:2px 0; }
+#monitor .warning { color:var(--ego); }

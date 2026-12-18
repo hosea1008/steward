@@ -1,0 +1,386 @@
+"""One turn owns a passive observer, bounded evidence queue and at most one active WAM."""
+from __future__ import annotations
+
+from collections import deque
+from pathlib import Path
+import secrets
+import struct
+import threading
+import time
+
+from steward.net import HttpError
+from . import observation
+from .drivers.arm_position import frame_stream, read_frames
+
+TOOLS = ('monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait',
+         'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish')
+LEVELS = ('DEBUG', 'PROGRESS', 'ATTENTION', 'DECISION_REQUIRED', 'CRITICAL')
+
+
+def number(value, low, high):
+    if type(value) not in (int, float) or not low <= value <= high:
+        raise HttpError(400, f'参数必须在 {low} 到 {high} 范围内')
+    return value
+
+
+def fields(args, *allowed):
+    if not isinstance(args, dict) or args.keys() - set(allowed):
+        raise HttpError(400, '监控参数无效或包含未知字段')
+
+
+def prompt(text):
+    if not isinstance(text, str) or not 0 < len(text.strip()) <= 1500:
+        raise HttpError(400, '请提供 1–1500 字符的观察目标')
+    return text
+
+
+class Task:
+    """Observers publish evidence only. The foreground agent owns all decisions."""
+
+    def __init__(self, config, frames):
+        self.id = secrets.token_hex(10)
+        self.config, self.frames = config, frames
+        self.cv = threading.Condition()
+        self.cancel = threading.Event()
+        self.events = deque(maxlen=32)
+        self.pending = {}
+        self.times = {}
+        self.seq = secrets.randbits(40)
+        self.policy = None
+        self.revision = 0
+        self.workers = []
+        self.operation = None
+        self.finish = threading.Event()
+        self.telemetry = {}
+        self.last_change = {}
+        self.progress_at = time.monotonic()
+        self.wake_attention = True
+        self.observer_errors = {}
+        self.analysis = threading.Lock()
+
+    def _check(self):
+        if self.cancel.is_set():
+            raise HttpError(409, '监控所属任务已结束')
+
+    def _publish(self, kind, level, **detail):
+        with self.cv:
+            if self.cancel.is_set():
+                return
+            self.seq += 1
+            event = dict(id=self.seq, task_id=self.id, time=time.time(), kind=kind, level=level, **detail)
+            if self.operation and (self._active() or kind == 'wam_ended'):
+                event.update(operation_id=self.operation['operation_id'], chunk=self.operation['completed_chunks'])
+            if len(self.events) == self.events.maxlen:
+                self.times.pop(self.events[0]['id'], None)
+            self.times[self.seq] = time.monotonic()
+            self.events.append(event)
+            if LEVELS.index(level) >= (2 if self.wake_attention else 3):
+                self.pending[(kind, detail.get('side'))] = event
+                self.cv.notify_all()
+
+    def _cameras(self, args):
+        value = args.get('cameras', 'head')
+        if not isinstance(value, str):
+            raise HttpError(400, 'cameras 必须为逗号分隔的相机 ID')
+        cameras = [c.strip() for c in value.split(',')]
+        if len(cameras) > 3 or len(set(cameras)) != len(cameras) or any(c not in self.frames.history for c in cameras):
+            raise HttpError(400, '请选择 1–3 个不同的已配置相机')
+        return cameras
+
+    def _spawn(self, callback, revision, policy):
+        def run():
+            try:
+                callback(revision, policy)
+            except Exception as exc:
+                with self.cv:
+                    if self._current(revision):
+                        self.observer_errors[callback.__name__] = str(exc)
+                        self._publish('observer_unavailable', 'DECISION_REQUIRED',
+                                      source=callback.__name__, error=str(exc), status='unknown')
+        worker = threading.Thread(target=run, name='monitor-' + callback.__name__, daemon=True)
+        self.workers = [w for w in self.workers if w.is_alive()]
+        self.workers.append(worker)
+        worker.start()
+
+    def manage(self, args):
+        fields(args, 'action', 'goal', 'interval_s', 'idle_interval_s', 'timeout_s', 'gripper_delta_mm',
+               'gripper', 'cameras', 'provider', 'wake_attention')
+        with self.cv:
+            self._check()
+            action = args.get('action')
+            allowed = ('start',) if self.policy is None else ('update', 'stop')
+            if action not in allowed:
+                raise HttpError(409, '一个任务仅有一个活动监控，请检查 start/update/stop 和当前状态')
+            if action == 'stop':
+                fields(args, 'action')
+                self._reset()
+                return self.status()
+            p = dict(self.policy or {}, **args)
+            provider = p.get('provider', 'events')
+            if provider != 'events' and provider not in observation.providers():
+                raise HttpError(400, '未配置该观测后端')
+            if type(p.get('gripper', True)) is not bool or type(p.get('wake_attention', True)) is not bool:
+                raise HttpError(400, 'gripper 和 wake_attention 必须为布尔值')
+            policy = dict(goal=prompt(p.get('goal')), provider=provider, cameras=','.join(self._cameras(p)),
+                          interval_s=number(p.get('interval_s', 4), 2 if provider == 'deepseek' else .25, 120),
+                          idle_interval_s=number(p.get('idle_interval_s', 15), 1, 300),
+                          timeout_s=number(p.get('timeout_s', 20), 1, 600),
+                          gripper_delta_mm=number(p.get('gripper_delta_mm', 3), .5, 80),
+                          gripper=p.get('gripper', True), wake_attention=p.get('wake_attention', True))
+            self._reset()
+            self.policy = policy
+            self.progress_at = time.monotonic()
+            self.wake_attention = policy['wake_attention']
+            self._spawn(self._timer, self.revision, policy)
+            if policy['gripper']:
+                self._spawn(self._grippers, self.revision, policy)
+            self._publish('monitor_started', 'PROGRESS')
+            return self.status()
+
+    def _reset(self):
+        self.revision += 1
+        self.policy = None
+        self.last_change.clear()
+        self.telemetry.clear()
+        self.observer_errors.clear()
+        self.pending = {k: v for k, v in self.pending.items() if k[0] == 'wam_ended'}
+        self.cv.notify_all()
+
+    def _current(self, revision):
+        return not self.cancel.is_set() and revision == self.revision
+
+    def _active(self):
+        return self.operation is not None and self.operation['state'] in ('running', 'finishing')
+
+    def _timer(self, revision, policy):
+        last, timed_out = time.monotonic(), None
+        while self._current(revision):
+            with self.cv:
+                if not self._current(revision):
+                    return
+                now = time.monotonic()
+                if now - self.progress_at >= policy['timeout_s'] and timed_out != self.progress_at:
+                    timed_out = self.progress_at
+                    self._publish('no_progress', 'DECISION_REQUIRED')
+                interval = policy['interval_s' if self._active() else 'idle_interval_s']
+                if now - last < interval:
+                    self.cv.wait(.15)
+                    continue
+                last = now
+                if policy['provider'] == 'events':
+                    self._publish('inspection_due', 'ATTENTION')
+                else:
+                    if not self.analysis.acquire(blocking=False):
+                        continue
+                    self._spawn(self._background, revision, policy)
+
+    def _background(self, revision, policy):
+        try:
+            with self.cv:
+                operation = self.operation
+                active = bool(self._active())
+                chunk = operation['completed_chunks'] if active else None
+            def stale():
+                return (not self._current(revision) or self.operation is not operation
+                        or active != bool(self._active()))
+            if stale():
+                return
+            try:
+                result = self._analyze(policy, stale)
+            except (HttpError, OSError, InterruptedError) as exc:
+                result = dict(status='unknown', error=str(exc))
+            with self.cv:
+                if stale():
+                    return
+                level = dict(normal='PROGRESS', unknown='DECISION_REQUIRED', attention='ATTENTION')[result['status']]
+                self._publish('visual', level, observed_chunk=chunk, **result)
+                if result.get('frames'):
+                    captured = max(frame['received_at'] for frame in result['frames'])
+                    self.times[self.seq] = time.monotonic() - (time.time() - captured)
+        finally:
+            self.analysis.release()
+
+    def _grippers(self, revision, policy):
+        devices = {arm['id']: arm['device'] for arm in self.config['arms']}
+        with frame_stream(devices, (0x2A8,)) as stream:
+            while self._current(revision):
+                frames, _, _ = read_frames(stream, lambda: not self._current(revision), .6)
+                with self.cv:
+                    if not self._current(revision):
+                        return
+                    for side, group in frames.items():
+                        opening = struct.unpack_from('>i', group[0x2A8][1])[0] / 1000
+                        self.gripper(side, opening, 'measured')
+                self.cancel.wait(.04)
+
+    def gripper(self, side, mm, source):
+        """Accumulate partial changes and debounce sustained travel separately per source."""
+        with self.cv:
+            if not self.policy or not self.policy['gripper']:
+                return
+            now = time.monotonic()
+            key = side + '_' + source
+            self.telemetry[key] = dict(mm=round(mm, 2), time=time.time())
+            previous, direction, changed = self.last_change.setdefault(key, (mm, None, 0))
+            if abs(mm - previous) < self.policy['gripper_delta_mm']:
+                return
+            current = 'opening' if mm > previous else 'closing'
+            if current != direction or now - changed >= .65:
+                self._publish('gripper_' + current, 'ATTENTION', side=side, source=source,
+                              from_mm=round(previous, 2), to_mm=round(mm, 2))
+                self.progress_at = changed = now
+            self.last_change[key] = (mm, current, changed)
+
+    def start(self, budget):
+        with self.cv:
+            self._check()
+            self.finish = threading.Event()
+            self.operation = dict(state='running', task_id=self.id, operation_id=secrets.token_hex(10),
+                                  completed_chunks=0, max_chunks=budget, task_success='unknown')
+            self.pending = {k: e for k, e in self.pending.items() if k[0] == 'observer_unavailable'}
+            self.last_change.clear()
+            self.progress_at = time.monotonic()
+            self._publish('wam_started', 'PROGRESS')
+            return self.operation.copy()
+
+    def progress(self, data):
+        with self.cv:
+            if self.cancel.is_set() or not self._active():
+                return
+            completed = data['completed_chunks']
+            if completed > self.operation['completed_chunks']:
+                self.operation['completed_chunks'] = completed
+                self.progress_at = time.monotonic()
+                self._publish('chunk_completed', 'PROGRESS')
+            for side, mm in data.get('targets_mm', {}).items():
+                self.gripper(side, mm, 'commanded')
+
+    def ended(self, result):
+        with self.cv:
+            self.operation.update({k: result[k] for k in ('state', 'error', 'log_dir', 'stop', 'finish_reason',
+                                   'physical_result', 'execution_complete') if k in result})
+            report = result.get('report')
+            if isinstance(report, dict) and type(report.get('completed_chunks')) is int:
+                self.operation['completed_chunks'] = report['completed_chunks']
+            self._publish('wam_ended', 'CRITICAL' if result['state'] == 'failed' else 'DECISION_REQUIRED')
+            self.cv.notify_all()
+
+    def _operation(self, identifier):
+        self._check()
+        if not self.operation or identifier != self.operation['operation_id']:
+            raise HttpError(409, 'WAM 操作 ID 已过期或不属于本任务')
+        return self.operation
+
+    def wam(self, args, finish):
+        fields(args, 'operation_id')
+        with self.cv:
+            op = self._operation(args.get('operation_id'))
+            if finish and self._active():
+                op['state'] = 'finishing'
+                self.finish.set()
+                self._publish('finish_requested', 'PROGRESS')
+            return op.copy()
+
+    def wait(self, args, gone):
+        fields(args, 'timeout_s', 'operation_id', 'cameras')
+        if 'cameras' in args:
+            self._cameras(args)
+        deadline = time.monotonic() + number(args.get('timeout_s', 30), .1, 120)
+        with self.cv:
+            self._check()
+            if self._active() or 'operation_id' in args:
+                self._operation(args.get('operation_id'))
+            elif not self.policy:
+                raise HttpError(409, '当前没有活动监控或指定的 WAM')
+            while True:
+                self._check()
+                if gone():
+                    raise HttpError(409, '等待已取消')
+                if 'operation_id' in args:
+                    self._operation(args['operation_id'])
+                    if not self._active():
+                        reason = 'ended'
+                        break
+                if self.pending:
+                    reason = 'event'
+                    break
+                if not self.policy and not self._active():
+                    raise HttpError(409, '监控已停止')
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    reason = 'timeout'
+                    break
+                self.cv.wait(min(.15, left))
+            events = sorted(self.pending.values(), key=lambda e: LEVELS.index(e['level']), reverse=True)
+            self.pending.clear()
+            return dict(reason=reason, events=events, **self.status(0))
+
+    def status(self, limit=6):
+        with self.cv:
+            return dict(task_id=self.id, monitor=self.policy, observer_errors=dict(self.observer_errors),
+                        operation=self.operation.copy() if self.operation else None,
+                        grippers=dict(self.telemetry), recent=list(self.events)[-limit:] if limit else [])
+
+    def _images(self, args):
+        with self.cv:
+            self._check()
+            at = None
+            if 'event_id' in args:
+                if type(args['event_id']) is not int or args['event_id'] not in self.times:
+                    raise HttpError(409, '事件已过期')
+                at = self.times[args['event_id']] + number(args.get('offset_s', 0), -5, 5)
+                if at > time.monotonic():
+                    raise HttpError(409, '目标时刻尚未到达')
+            elif 'offset_s' in args:
+                raise HttpError(400, 'offset_s 需要 event_id')
+        return self.frames.select(self._cameras(args), at)
+
+    def _analyze(self, args, cancelled):
+        frames = self._images(args)
+        root = Path(self.config['wam']['log_dir']).expanduser() / 'observations' / self.id
+        evidence_id = secrets.token_hex(8)
+        result = observation.analyze(args['provider'], prompt(args.get('goal')), frames, cancelled, root / evidence_id)
+        metadata = [{k: v for k, v in f.items() if k != 'jpeg'} for f in frames]
+        return dict(**result, evidence_id=evidence_id, frames=metadata)
+
+    def query(self, tool, args, gone):
+        self._check()
+        if tool == 'monitor_manage':
+            return self.manage(args)
+        if tool == 'monitor_wait':
+            result = self.wait(args, gone)
+            if 'cameras' in args:
+                try:
+                    result['frames'] = self._images(args)
+                except HttpError as exc:
+                    result['observation_error'] = str(exc)
+            return result
+        if tool in ('wam_finish', 'wam_status'):
+            return self.wam(args, tool == 'wam_finish')
+        if tool == 'observe_robot':
+            fields(args, 'cameras', 'event_id', 'offset_s')
+            return dict(frames=self._images(args), **self.status(0))
+        if tool == 'analyze_scene':
+            fields(args, 'cameras', 'event_id', 'offset_s', 'goal', 'provider')
+            if args.get('provider') not in observation.providers():
+                raise HttpError(400, '请指定已配置的视觉服务')
+            return self._analyze(args, lambda: self.cancel.is_set() or gone())
+        fields(args)
+        if tool == 'monitor_status':
+            return self.status()
+        if tool == 'monitor_capabilities':
+            return dict(cameras=list(self.frames.history), time_source='host_receive', providers=observation.providers(),
+                        triggers=['interval', 'gripper', 'no_progress', 'visual', 'wam_ended'],
+                        finish='chunk_boundary', levels=LEVELS)
+        raise HttpError(400, '未知监控工具')
+
+    def close(self):
+        with self.cv:
+            self.cancel.set()
+            self._reset()
+            self.pending.clear()
+            workers = self.workers.copy()
+        for worker in workers:
+            worker.join(2)
+            if worker.is_alive():
+                raise HttpError(504, '监控工作线程未能退出')

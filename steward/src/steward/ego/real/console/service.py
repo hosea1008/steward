@@ -4,12 +4,16 @@ from __future__ import annotations
 from collections import deque
 from contextlib import contextmanager
 import logging
+import re
 import secrets
 import threading
 import time
 
 from steward.net import HttpError
 from .adapters import BOOT_ADAPTERS, fetch, read_json
+
+
+HEARTBEAT_TIMEOUT_S = 5.0
 
 
 class Console:
@@ -41,6 +45,9 @@ class Console:
         self.worker = None
         self.readers = []
         self.closed = False
+        self.owner = None
+        self.expires = 0.
+        self.watchdog = None
         self.emit('INFO', 'console', '控制台已启动，请选择真机配置')
 
     def emit(self, level: str, source: str, message: str, detail=None):
@@ -86,6 +93,8 @@ class Console:
                     self.readers.append(reader)
                     reader.start()
                 self.phase = 'connected'
+                self.watchdog = threading.Thread(target=self._watch, name='real-browser-watch', daemon=True)
+                self.watchdog.start()
                 self.enable_nonce = secrets.token_urlsafe(24)
             self.emit('INFO', 'boot', '连接入口已建立，正在检查实时画面')
             while not self.cancel.is_set():
@@ -96,6 +105,9 @@ class Console:
                 self.phase = 'error'
             self.emit('ERROR', 'boot', '启动连接失败，请断开后重试', {'error': str(exc)})
             self.cancel.set()
+            agent = self.agent
+            if agent:
+                agent.stop()
 
     def _health(self, config):
         try:
@@ -110,6 +122,8 @@ class Console:
         with self.lock:
             changed = health != self.camera_health
             self.camera_health, self.health_at = health, time.monotonic()
+            if self.agent and hasattr(self.agent, 'frames'):
+                self.agent.frames.update_health(health)
         if changed:
             self.emit('DEBUG' if all(health.values()) else 'WARNING', 'camera',
                       '相机采集状态已更新', {'receiving': health, 'error': error})
@@ -140,6 +154,8 @@ class Console:
                     raise ValueError('快照接口未返回完整 JPEG 图像')
                 with self.lock:
                     first = camera['id'] not in self.frames
+                    if self.agent and hasattr(self.agent, 'frames'):
+                        self.agent.frames.received(camera['id'], data)
                     self.frames[camera['id']] = (data, time.monotonic(), time.time())
                 if first or failure:
                     self.emit('DEBUG', 'camera', camera['name'] + '快照接收正常', {'bytes': len(data)})
@@ -213,12 +229,51 @@ class Console:
                     self.enabling_arms = False
                     self.enable_nonce = secrets.token_urlsafe(24)
 
-    def chat(self, text):
+    def heartbeat(self, owner, leave=False):
+        """An expired tab cannot revive its task or cancel the next one."""
+        with self.lock:
+            if not self.owner or self.owner != owner or time.monotonic() >= self.expires:
+                return {'active': False}
+            if not self.agent or not self.agent.state()['busy']:
+                self.owner = None
+                return {'active': False}
+            self.expires = 0. if leave else time.monotonic() + HEARTBEAT_TIMEOUT_S
+            return {'active': not leave}
+
+    def _watch(self):
+        while not self.cancel.wait(.15):
+            with self.lock:
+                if not self.owner or time.monotonic() < self.expires:
+                    continue
+            if not self.lifecycle.acquire(blocking=False):
+                continue
+            try:
+                with self.lock:
+                    if not self.owner or not self.agent or time.monotonic() < self.expires:
+                        continue
+                    self.owner = None
+                    if not self.agent.state()['busy']:
+                        continue
+                self.emit('WARNING', 'console', '任务页面已离线，正在取消任务和监控，请检查设备状态')
+                try:
+                    self.agent.stop()
+                except Exception as exc:
+                    self.emit('ERROR', 'console', '离线停止结果未知，请检查设备', {'error': str(exc)})
+            finally:
+                self.lifecycle.release()
+
+    def chat(self, text, generation=None, owner=None):
         """Accept messages only while the selected configuration remains connected."""
         with self._operator_action(), self.lock:
             if self.phase != 'connected' or self.agent is None:
                 raise HttpError(409, '请先加载配置并启用 Agent')
+            if generation != self.generation or type(generation) is not int:
+                raise HttpError(409, '配置已切换，请刷新页面')
+            if not isinstance(owner, str) or not re.fullmatch('[a-f0-9]{32}', owner):
+                raise HttpError(400, '缺少任务页面标识，请刷新控制台')
             result = self.agent.send(text)
+            self.owner = owner
+            self.expires = time.monotonic() + HEARTBEAT_TIMEOUT_S
             self.enable_nonce = secrets.token_urlsafe(24)
             return result
 
@@ -243,6 +298,7 @@ class Console:
         with self.lifecycle:
             if self.agent is None:
                 raise HttpError(409, 'Agent 未启用')
+            self.owner = None
             return self.agent.stop()
 
     def new_session(self, generation):
@@ -269,11 +325,15 @@ class Console:
             self.cancel.set()
             worker = self.worker
             self.phase = 'disconnecting'
-        if worker:
-            worker.join()
+        self.owner = None
+        if self.watchdog:
+            self.watchdog.join()
+            self.watchdog = None
         if self.agent:
             self.agent.close()
             self.agent = None
+        if worker:
+            worker.join()
         for reader in self.readers:
             reader.join()
         with self.lock:
