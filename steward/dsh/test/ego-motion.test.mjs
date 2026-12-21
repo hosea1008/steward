@@ -76,11 +76,25 @@ test('console native calls carry tool descriptions and the saved context on ever
       const system = request.messages.filter(m => ['system', 'developer'].includes(m.role)).map(m => m.content).join('\n')
       assert.doesNotMatch(system, /run_code|编写可复用/)
       assert.match(system, /不例行追问现场安全/)
-      assert.match(system, /仅在必要参数缺失/)
+      assert.match(system, /执行中不询问/)
+      assert.match(system, /操作员下达指令后不会再回复/)
+      assert.match(system, /避免重复查询/)
+      assert.match(system, /明确抓空，仅按技能的重试条件自主决定/)
+      assert.match(system, /工厂采集默认在当前工位进行/)
+      assert.match(system, /原地下放入框/)
+      assert.match(system, /不得为此导航、后退或调整升降/)
+      assert.doesNotMatch(system, /右臂下放[大小]物体姿态|入框后.*自动归零/)
       assert.match(system, /list_arms_positions/)
       assert.match(system, /control_gripper/)
       assert.match(JSON.stringify(request.messages), /manhattan-navigation/)
-      if (step === 7) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool')), /use the right arm to pick up the tape from the box/)
+      if (step === 7) {
+        const loaded = JSON.stringify(request.messages.filter(m => m.role === 'tool'))
+        assert.match(loaded, /use the right arm to pick up the tape from the box/)
+        assert.match(loaded, /无需用完所有 chunk/)
+        assert.match(loaded, /收回到头部相机附近.*轻微晃动/)
+        assert.match(loaded, /保持当前姿态，不自动归零或松爪/)
+        assert.match(loaded, /连续没有进展.*停止并报告/)
+      }
       if (step === 1) {
         const loaded = JSON.stringify(request.messages.filter(m => m.role === 'tool'))
         assert.match(loaded, /X 后 Y 的执行顺序/)
@@ -99,7 +113,7 @@ test('console native calls carry tool descriptions and the saved context on ever
         { name: 'move_for_duration', arguments: {direction: 'backward', speed: .3, duration_s: 2} },
         { name: 'record_arms_position', arguments: {name: '准备', comment: '右臂靠近工作台'} },
         { name: 'list_arms_positions', arguments: {} },
-        { name: 'load_arms_position', arguments: {name: '准备', speed_percent: 200, follow_gripper: false} },
+        { name: 'load_arms_position', arguments: {name: '准备', speed_percent: 100, follow_gripper: false} },
         { name: 'control_gripper', arguments: {side: 'right', action: 'open'} },
       ]
       calls[17] = { name: 'monitor_capabilities', arguments: {} }

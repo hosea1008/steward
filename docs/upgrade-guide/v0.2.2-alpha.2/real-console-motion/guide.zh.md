@@ -12,6 +12,8 @@ Steward 真机控制台增加 DeepSeek 操作员对话及参数化导航、升�
 
 使用自定义 WAM 部署时需要选择 VeOmni zhongzm 客户端。控制台会拒绝原有的 Cosmos 适配器。
 
+`load_arms_position` 原先默认恢复录制的双侧夹爪开度，现在默认保持夹爪目标不变。`speed_percent` 默认值从 100 降至 80，上限从 200 降至 100。
+
 ## 迁移
 
 1. 按照[部署示例](../../../../steward/src/steward/ego/real/console/configs/agilex-cobot-magic.json)，为每份机器人配置增加 `navigation.username`、`navigation.password_env` 和 `lift.port`、`lift.motor_id`、`lift.serial_timeout_s`。密码保存在指定环境变量中，不进入版本管理。
@@ -19,3 +21,4 @@ Steward 真机控制台增加 DeepSeek 操作员对话及参数化导航、升�
 3. 在机器人 JSON 中将 `wam.adapter` 设置为 `veomni-zhongzm`，用 `wam.client_server_dir` 替换 `wam.cosmos_repo`，指向该版本的 `client_server` 目录。在 `wam.host` 和 `wam.port` 指定的地址单独启动配套的 VeOmni 服务端。确认设备列表显示 VeOmni WAM 和预期地址。端口检查无法确认模型兼容性。
 4. 核对 `factory-wam-operation` 中四项右臂预设与已加载的 checkpoint 是否匹配。每项默认上限为 32 个 chunk。导航前重新核对工位坐标。原有采集和归还提示词已移除。
 5. 先以 `--no-actuation` 启动，加载配置并发送仅调用 `ego_state` 的只读请求。检查相机、对话和返回的限速后，再去掉该参数启动，由操作员明确下达运动任务。`home` 是显式向下运动归零；加载配置不会归零升降柱。
+6. 需要恢复录制的夹爪开度时，调用 `load_arms_position` 时传入 `follow_gripper=true`。将超过 100 的速度改为 1–100 的整数或省略速度参数。在工具结果中核对 `follow_gripper` 和 `speed_percent`。

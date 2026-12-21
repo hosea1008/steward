@@ -43,7 +43,7 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 ## 加载双臂姿态
 
-`load_arms_position` 通过 `ctx.ego.manipulation.loadArmsPosition` 进入 Motion 的 `/execute`。模型传入名称、可选插值速度（1–200 的整数，默认 100，Piper 控制器最高 100%）和可选的 `follow_gripper`。默认跟随夹爪，设为 false 时只把关节目标传给 worker。运行时按配置读取并校验一次姿态文件，将目标快照交给独立的 Piper worker，避免执行时重读文件。驱动 [arm_restore.py](../../../src/steward/ego/real/drivers/arm_restore.py) 复用录制的单帧反馈读取器以及归零的行程查询、使能流程。每个控制周期对参与运动的轴使用相同的插值进度，持续核对新鲜反馈，沿用运动互斥、取消和故障处理。`arrival_confirmed` 表示关节到位。跟随夹爪时单独读取 `gripper_arrival_confirmed`，开度偏差只产生提示，不触发急停。参数、速率和到位判据见[控制台指南](../../../src/steward/ego/real/console/README.md#加载双臂姿态)。
+`load_arms_position` 通过 `ctx.ego.manipulation.loadArmsPosition` 进入 Motion 的 `/execute`。模型传入名称、可选速度（1–100 的整数，默认 80，同时用于插值和 Piper 控制器）和可选的 `follow_gripper`。默认 `false`，只把关节目标传给 worker。仅在明确要求恢复夹爪开度时设为 `true`。运行时按配置读取并校验一次姿态文件，将目标快照交给独立的 Piper worker，避免执行时重读文件。驱动 [arm_restore.py](../../../src/steward/ego/real/drivers/arm_restore.py) 复用录制的单帧反馈读取器以及归零的行程查询、使能流程。每个控制周期对参与运动的轴使用相同的插值进度，持续核对新鲜反馈，沿用运动互斥、取消和故障处理。`arrival_confirmed` 表示关节到位。跟随夹爪时单独读取 `gripper_arrival_confirmed`，开度偏差只产生提示，不触发急停。参数、速率和到位判据见[控制台指南](../../../src/steward/ego/real/console/README.md#加载双臂姿态)。
 
 ## 任务监控和观测
 
@@ -61,7 +61,7 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 WAM 的成功结果只表示有限 chunk 执行结束，保留 `task_success=unknown` 和 SDK 运动反馈。双臂归零以连续 5 次关节反馈判定到位。打开夹爪时，开度偏差超过 10 毫米只报告提示，查看 `gripper_arrival_confirmed` 和 `warning`，不可据此自动重试。归零前检查硬件急停状态，已有急停时拒绝执行。执行中非人工取消、超时和错误会尝试双臂电子急停，可能导致双臂下落。任一连接/停止/清理失败均报告，不自动复位或重试。子进程 8 秒内未退出则强制终止，退出不代表设备停稳，Motion 保留故障。新增机械臂动作必须沿用此所有权与停止流程。
 
-每个运动工具都应定义[人工停止任务](../../../src/steward/ego/real/console/README.md#人工停止任务)的行为。直接控制设备的驱动在等待及下发前检查取消信号，由持有连接的执行线程调用 `driver.stop()` 并报告反馈。独立机械臂 worker 接收 `operator_stop`，在每次发送前调用 `check()`，在 `arm_worker.operator_interruption` 中实现该工具的停止动作，释放设备前完成处理。禁止把人工停止当作任务成功或自动重试。测试应覆盖启动前、下发中、阻塞等待和反馈缺失，并验证停止后没有新动作。
+每个运动工具都应定义[人工停止任务](../../../src/steward/ego/real/console/README.md#人工停止任务)的行为。直接控制设备的驱动在等待及下发前检查取消信号，由持有连接的执行线程调用 `driver.stop()` 并报告反馈。独立机械臂 worker 接收 `operator_stop`，在每次发送前调用 `check()`，在 `arm_worker.interrupt_operation` 中实现该工具的停止动作，释放设备前完成处理。禁止把人工停止当作任务成功或自动重试。测试应覆盖启动前、下发中、阻塞等待和反馈缺失，并验证停止后没有新动作。
 
 ## 底盘定时移动
 

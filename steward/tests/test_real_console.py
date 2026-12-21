@@ -293,3 +293,128 @@ def test_real_tool_details_preserve_json_beyond_preview_length(tmp_path):
     assert json.loads(entry['text']) == result
     assert entry['input'] == {}
     assert entry['status'] == 'completed'
+
+
+def test_web_thinking_matches_current_calls_and_replies_without_editing_chat(tmp_path):
+    from types import SimpleNamespace
+    import zstandard
+    from steward.ego.real.console.chat import RealChat
+
+    motion = SimpleNamespace(begin=lambda: None, stop=lambda: None)
+    chat = RealChat({'id': 'test', 'name': 'Test'}, motion, tmp_path, tmp_path/'absent.env')
+    robot = chat.agents['robot']
+    robot.session_id = 'session-test'
+    for call_id in ('first', 'second', 'parallel'):
+        chat._ingest(robot, json.dumps(dict(type='tool_call', tool='monitor_wait', callId=call_id, input={})), None)
+    chat._ingest(robot, json.dumps(dict(type='text', text='模拟回复')), None)
+    path = tmp_path/'sessions'/'workspace'/robot.session_id/'session.v4.jsonl.zstd'
+    path.parent.mkdir(parents=True)
+
+    def frame(row):
+        return zstandard.ZstdCompressor().compress((json.dumps(row) + '\n').encode())
+
+    def output(reasoning, *parts):
+        content = [dict(type='reasoning', text=reasoning), *parts]
+        return frame(dict(type='assistant/message', time=int(time.time()*1000), data=dict(message=dict(content=content))))
+
+    header = frame(dict(type='session', id=robot.session_id))
+    path.write_bytes(header + output('模拟监控说明', {'type': 'tool-call', 'id': 'second'},
+                                     {'type': 'tool-call', 'id': 'parallel'}))
+    other = path.parent.parent/'session-other'/path.name
+    other.parent.mkdir()
+    other.write_bytes(frame(dict(type='session', id='session-other')) +
+                      output('其他会话', {'type': 'tool-call', 'id': 'first'}))
+
+    def snapshot():
+        raw = chat.state()
+        return {**raw['agents']['robot'], 'messages': raw['messages']}
+
+    console = Console({})
+    console.phase = 'connected'
+    console.agent = SimpleNamespace(chat=chat, state=snapshot)
+    try:
+        messages = console.state()['agent']['messages']
+        assert [m.get('thinking') for m in messages] == [None, '模拟监控说明', None, None]
+        with path.open('ab') as stream:
+            stream.write(output('模拟回复说明', dict(type='text', text='模拟回复')))
+        now = console.state()['agent']['messages']
+        assert now[-1]['thinking'] == '模拟回复说明'
+        assert all('thinking' not in m for m in snapshot()['messages'])
+        path.write_bytes(other.read_bytes())
+        failed = console.state()['agent']
+        assert failed['thinking_error'] and failed['messages'] == snapshot()['messages']
+        path.write_bytes(header)
+        assert 'thinking_error' not in console.state()['agent']
+        chat.new_session()
+        assert [m.get('thinking') for m in console.state()['agent']['messages']] == [None]
+    finally:
+        console.agent = None
+        console.close()
+        chat.close()
+
+
+def test_session_tokens_follow_log_and_visual_requests_without_entering_tools(tmp_path, monkeypatch):
+    import zstandard
+    from steward.ego.real.console.chat import ConsoleAgent
+
+    def frame(row):
+        return zstandard.ZstdCompressor().compress((json.dumps(row) + '\n').encode())
+
+    def response(query, body):
+        content = json.dumps({'status': 'normal', 'evidence': 'fixture'})
+        return dict(choices=[dict(message=dict(content=content))],
+                    usage=dict(prompt_tokens=90, completion_tokens=4, total_tokens=94))
+
+    model = JsonServer({('POST', '/chat/completions'): response}).start()
+    monkeypatch.setenv('STEWARD_LOCAL_VLM_BASE_URL', model.url)
+    monkeypatch.setenv('STEWARD_LOCAL_VLM_MODEL', 'fixture')
+    cfg = config()
+    cfg.pop('arm_pose', None)
+    cfg['wam']['log_dir'] = str(tmp_path)
+    console = Console({})
+    agent = ConsoleAgent(cfg, lambda *a: None, tmp_path, tmp_path/'missing.env', motion_enabled=False)
+    console.phase = 'connected'
+    console.agent = agent
+    zero = dict(input=0, output=0, missing=0)
+
+    def usage():
+        return console.state()['agent']['token_usage']
+
+    try:
+        assert usage() == dict(main=zero, monitor=zero)
+        robot = agent.chat.agents['robot']
+        robot.session_id = 'session-test'
+        assert usage()['main'] is None
+        path = tmp_path/'sessions'/'workspace'/robot.session_id/'session.v4.jsonl.zstd'
+        path.parent.mkdir(parents=True)
+        sample = dict(inputTokens=12, cacheReadTokens=80, outputTokens=6, reasoningTokens=3, totalTokens=98)
+        stream = [dict(type='chunk', chunk=dict(type='usage', usage=sample))]
+        message = dict(type='assistant/message', data=dict(message=dict(content=[]), usage=sample, stream=stream))
+        path.write_bytes(frame(dict(type='session', id=robot.session_id)) + frame(message))
+        for _ in range(2):
+            assert usage() == dict(main=dict(input=92, output=6, missing=0), monitor=zero)
+        with path.open('ab') as f:
+            f.write(frame(dict(type='assistant/attempt', data=dict(stream=stream))))
+            f.write(frame(dict(type='assistant/message', data=dict(message=dict(content=[])))))
+        assert usage()['main'] == dict(input=184, output=12, missing=1)
+
+        motion = agent.motion
+        for index in (1, 2):
+            motion.begin()
+            motion.frames.update_health({'head': True})
+            motion.frames.received('head', b'fixture'+bytes([index]))
+            result = motion.monitor('analyze_scene', dict(provider='local', goal='fixture', cameras='head'))
+            assert 'usage' not in result and 'token_usage' not in motion.state()
+            expected = dict(input=90*index, output=4*index, missing=0)
+            assert usage()['monitor'] == expected
+            motion.stop()
+            assert usage()['monitor'] == expected
+        old = motion.monitor_tokens
+        old.add_vision(None)
+        assert usage()['monitor'] == dict(input=180, output=8, missing=1)
+        agent.new_session()
+        old.add_vision(dict(prompt_tokens=50, completion_tokens=3))
+        assert usage() == dict(main=zero, monitor=zero)
+    finally:
+        console.close()
+        model.stop()

@@ -9,21 +9,36 @@ from steward.net import HttpError
 from . import arm_position
 from .arm_zero import enable_arms, gripper_limits
 
-DEFAULT_SPEED_PERCENT = 100
-MAX_SPEED_PERCENT = 200
-# Piper V2 ModeCtrl (0x151) accepts at most 100, independently of trajectory timing.
-PIPER_MAX_SPEED_PERCENT = 100
+DEFAULT_SPEED_PERCENT = 80
+# Piper V2 ModeCtrl (0x151) and the interpolation share the same speed setting.
+MAX_SPEED_PERCENT = 100
 PERIOD = .02
+TRACKING_LIMIT_MDEG = 15_000
 # Piper V2 JointCtrl limits, in J1–J6 order and thousandths of a degree.
 JOINT_LIMITS = ((-150000, 150000), (0, 180000), (-170000, 0),
                 (-100000, 100000), (-70000, 70000), (-120000, 120000))
 SIDES = ('left', 'right')
 
 
+class PoseTrackingError(RuntimeError):
+    """Valid joint feedback warrants holding position without disabling the drives."""
+
+    def __init__(self, current, reference, step, *, arrival_timeout=False):
+        delta, side, i = max((abs(current[s][j] - reference[s][j]), s, j)
+                             for s in SIDES for j in range(6))
+        actual, target = current[side][i], reference[side][i]
+        self.reason = 'arrival_timeout' if arrival_timeout else 'tracking_error'
+        self.detail = dict(step=step, side=side, joint=i+1, measured_mdeg=actual,
+                           target_mdeg=target, error_mdeg=delta)
+        arm = '左臂' if side == 'left' else '右臂'
+        reason = '未确认关节到位' if arrival_timeout else f'关节跟踪偏差超过 {TRACKING_LIMIT_MDEG/1000:g}°'
+        super().__init__(f'{reason}，{arm} J{i+1} 偏差 {delta/1000:g}°')
+
+
 def resolve(args):
     if not isinstance(args, dict) or args.keys() - {'name', 'speed_percent', 'follow_gripper'}:
         raise HttpError(400, '加载姿态仅接受 name、speed_percent 和 follow_gripper')
-    follow = args.get('follow_gripper', True)
+    follow = args.get('follow_gripper', False)
     if type(follow) is not bool:
         raise HttpError(400, 'follow_gripper 必须为布尔值')
     speed = args.get('speed_percent', DEFAULT_SPEED_PERCENT)
@@ -46,7 +61,7 @@ def bounded(values, maximum):
     return result
 
 
-def vector(feedback, follow_gripper=True):
+def vector(feedback, follow_gripper):
     joints = feedback.get('joint_angles_mdeg')
     if not isinstance(joints, list):
         raise ValueError('缺少关节角度')
@@ -110,7 +125,7 @@ def list_positions(config, directory, cancelled):
     return result
 
 
-def load(config, directory, name, follow_gripper=True):
+def load(config, directory, name, follow_gripper=False):
     """Resolve the name once before motion admission. Ignore recorded currents and speeds."""
     try:
         entry = json.loads(arm_position.position_path(directory, name).read_text(encoding='utf-8'))
@@ -187,7 +202,6 @@ def restore(arms, devices, target, args, check, *, commanded=None):
     limits = gripper_limits(arms, check) if follow else {}
     goal = {side: bounded(target[side], limits.get(side)) for side in SIDES}
     speed = args['speed_percent']
-    controller_speed = min(speed, PIPER_MAX_SPEED_PERCENT)
     with arm_position.feedback_stream(devices, include_gripper=follow) as stream:
         measured(arms, stream, check, follow)
         enable_arms(arms, check)
@@ -195,8 +209,8 @@ def restore(arms, devices, target, args, check, *, commanded=None):
         start = {side: bounded(current[side], limits.get(side)) for side in SIDES}
         for _, arm in arms:
             check()
-            arm.ModeCtrl(0x01, 0x01, controller_speed, 0x00)
-        for waypoint in trajectory(start, goal, speed):
+            arm.ModeCtrl(0x01, 0x01, speed, 0x00)
+        for step, waypoint in enumerate(trajectory(start, goal, speed), 1):
             check()
             tick = time.monotonic()
             for side, arm in arms:
@@ -209,21 +223,24 @@ def restore(arms, devices, target, args, check, *, commanded=None):
                     arm.GripperCtrl(waypoint[side][6], 1000, 0x01, 0)
             current = measured(arms, stream, check, follow)
             joints, _ = errors(current, waypoint)
-            if max(joints.values()) > 5000:
-                raise RuntimeError(f'双臂关节跟踪偏差过大，关节 mdeg={joints}')
+            if max(joints.values()) > TRACKING_LIMIT_MDEG:
+                raise PoseTrackingError(current, waypoint, step)
             time.sleep(max(0., PERIOD - (time.monotonic() - tick)))
         stable = 0
         deadline = time.monotonic() + 5
         while stable < 5:
             check()
             if time.monotonic() >= deadline:
-                raise TimeoutError(f'未确认双臂关节到位，关节误差 mdeg={joints}')
+                raise PoseTrackingError(current, target, step, arrival_timeout=True)
             time.sleep(PERIOD)
             current = measured(arms, stream, check, follow)
+            tracking, _ = errors(current, goal)
+            if max(tracking.values()) > TRACKING_LIMIT_MDEG:
+                raise PoseTrackingError(current, goal, step)
             joints, grips = errors(current, target)
             stable = stable + 1 if max(joints.values()) <= 1000 else 0
         result = {'state': 'succeeded', 'name': args['name'], 'speed_percent': speed,
-                  'controller_speed_percent': controller_speed,
+                  'controller_speed_percent': speed,
                   'follow_gripper': follow, 'arrival_confirmed': True, 'joint_error_mdeg': joints,
                   'limit_adjustments': {side: {'recorded': target[side], 'commanded': goal[side]}
                                         for side in SIDES if target[side] != goal[side]}}

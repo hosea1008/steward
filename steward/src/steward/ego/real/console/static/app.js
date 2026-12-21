@@ -1,4 +1,4 @@
-/** Poll robot state, conversations and fresh frames; all remote strings render as text. */
+/** Poll robot state, conversations and fresh frames. Only Agent replies use Markdown. */
 import {t} from './i18n.js';
 const $ = id => document.getElementById(id);
 for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = t(node.dataset.i18n);
@@ -99,13 +99,14 @@ function resultSummary(result, status) {
 }
 function renderChatHint(agent) {
   const fault = agent.motion?.fault, node = $('chat-hint');
-  const signature = JSON.stringify([agent.reason, fault, agent.motion?.motion_enabled, stopNotice]);
+  const signature = JSON.stringify([agent.reason, agent.thinking_error, fault, agent.motion?.motion_enabled, stopNotice]);
   if (node.dataset.hint === signature) return;
   const opened = node.querySelector('details')?.open;
   node.dataset.hint = signature;
   node.replaceChildren();
   if (stopNotice) node.append(el('p', '', stopNotice));
   if (agent.reason) node.append(el('p', '', agent.reason));
+  if (agent.thinking_error) node.append(el('p', '', t('thinkingUnavailable')));
   if (fault) {
     node.append(el('p', '', t('motionFault')), el('p', 'fault-reason', fault.error || t('failed')));
     if (fault.physical_result === 'unknown' || fault.stop?.physical_stop_confirmed === false) {
@@ -117,22 +118,22 @@ function renderChatHint(agent) {
   node.classList.toggle('error', Boolean(fault));
   node.hidden = !node.childNodes.length;
 }
+const toolLabels = new Map(Object.entries({
+  move_for_duration: 'toolTimedMove', wam_operate: 'toolWam', arms_zero: 'toolArmsZero',
+  navigate_to_pose: 'toolNavigate', lift_move: 'toolLift', control_gripper: 'toolGripper',
+  list_arms_positions: 'toolListArms', record_arms_position: 'toolRecordArms', load_arms_position: 'toolLoadArms',
+  clear_motion_fault: 'toolClearFault', get_navigation_state: 'toolNavigationState',
+}));
 function renderTools(agent) {
   const names = agent.motion?.tools || [], container = $('supported-tools'), signature = JSON.stringify(names);
   if (container.dataset.tools === signature) return;
   container.dataset.tools = signature;
   $('tool-count').textContent = names.length;
-  const labels = {move_for_duration: ['toolTimedMove', 'toolTimedMoveDetail'], wam_operate: ['toolWam', 'toolWamDetail'], arms_zero: ['toolArmsZero', 'toolArmsZeroDetail'], navigate_to_pose: ['toolNavigate', 'toolNavigateDetail'], lift_move: ['toolLift', 'toolLiftDetail'],
-    control_gripper: ['toolGripper', 'toolGripperDetail'],
-    list_arms_positions: ['toolListArms', 'toolListArmsDetail'],
-    record_arms_position: ['toolRecordArms', 'toolRecordArmsDetail'],
-    load_arms_position: ['toolLoadArms', 'toolLoadArmsDetail'],
-    clear_motion_fault: ['toolClearFault', 'toolClearFaultDetail'], get_navigation_state: ['toolNavigationState', 'toolNavigationStateDetail']};
   container.replaceChildren(...names.map(name => {
-    const label = labels[name] || (t(name+'Detail') !== name+'Detail' ? [name, name+'Detail'] : null), row = el('article', 'device tool-card'), heading = el('div', 'device-head', label ? t(label[0]) : name);
+    const label = toolLabels.get(name) || name, row = el('article', 'device tool-card'), heading = el('div', 'device-head', t(label));
     heading.append(el('span', 'pill good', t('toolRegistered')));
     row.append(heading, el('div', 'device-address', name));
-    if (label) row.append(el('p', 'device-detail', t(label[1])));
+    if (t(label+'Detail') !== label+'Detail') row.append(el('p', 'device-detail', t(label+'Detail')));
     return row;
   }));
   if (!names.length) container.append(el('p', 'muted', t('toolsEmpty')));
@@ -269,7 +270,10 @@ function appendEvents(entries) {
 function render(s) {
   const config = s.config || selected();
   if (generation !== s.generation) stopNotice = '';
-  if (s.generation !== generation) { generation = s.generation; contextBase = null; contextDirty = false; $('context-error').hidden = true; resetCameras(config); $('messages').replaceChildren(); }
+  if (s.generation !== generation) {
+    generation = s.generation; contextBase = null; contextDirty = false; $('context-error').hidden = true;
+    resetCameras(config); chatLog.replaceChildren(); followMessages = true;
+  }
   updatePose(s);
   drawConfiguration(config); drawDevices(s);
   $('phase').textContent = t(s.phase); $('phase').className = 'pill ' + (s.phase === 'connected' ? 'good' : s.phase === 'error' ? 'bad' : '');
@@ -303,17 +307,15 @@ function eventText(event) {
 }
 function renderMonitoring(agent) {
   const node = $('monitor'), data = agent.motion?.monitoring;
-  node.hidden = !agent.busy || data === undefined;
+  const op = data?.operation, policy = data?.monitor;
+  node.hidden = !agent.busy || (!policy && !op);
   if (node.hidden) return;
   const signature = JSON.stringify(data);
   if (node.dataset.signature === signature) return;
   node.dataset.signature = signature;
-  const op = data?.operation, policy = data?.monitor;
-  node.replaceChildren(el('p', 'warning', t('monitorOffline')));
-  if (!policy && !op) return;
   const title = [t('monitorTitle'), policy?.provider, op && 'WAM ' + op.completed_chunks + '/' + op.max_chunks,
     op && t(op.state)].filter(Boolean).join(' · ');
-  node.append(el('strong', '', title));
+  node.replaceChildren(el('strong', '', title));
   if (policy) node.append(el('p', '', policy.goal));
   for (const message of Object.values(data.observer_errors || {})) node.append(el('p', 'warning', message));
   for (const e of (data.recent || []).slice(-3).reverse()) {
@@ -321,8 +323,223 @@ function renderMonitoring(agent) {
       time(e.time) + ' · ' + eventText(e)));
   }
 }
+// Describe the requested action from its arguments. Only assistant messages contain Agent replies.
+function toolPurpose(entry) {
+  const name = entry.tool, args = entry.input || {};
+  const label = toolLabels.get(name) || name;
+  const parts = [t(label)];
+  if (parts[0] === name) return '';
+  switch (name) {
+    case 'skill':
+    case 'load_arms_position':
+    case 'record_arms_position':
+      parts.push(args.name);
+      break;
+    case 'control_gripper':
+      parts.push(t(args.side), t(args.action));
+      break;
+    case 'arms_zero':
+      parts.push(t(args.open_grippers === false ? 'keepGrippers' : 'openGrippers'));
+      break;
+    case 'navigate_to_pose':
+      if ([args.x, args.y, args.heading_deg].every(Number.isFinite))
+        parts.push(args.map_name, `(${args.x}, ${args.y}) m`, `${args.heading_deg}°`);
+      break;
+    case 'move_for_duration':
+      parts.push(t(args.direction), Number.isFinite(args.duration_s) && args.duration_s + ' s');
+      break;
+    case 'lift_move':
+      parts.push(args.action === 'home' ? t('liftHome') : Number.isFinite(args.height_mm) && args.height_mm + ' mm');
+      break;
+    case 'monitor_manage':
+      parts.push(t(args.action));
+      break;
+    case 'monitor_wait':
+      if (Number.isFinite(args.timeout_s)) parts.push(t('waitUpTo') + args.timeout_s + ' s');
+      break;
+    case 'observe_robot':
+    case 'analyze_scene':
+      if (typeof args.cameras === 'string') {
+        parts.push(args.cameras.split(',').map(id => cameras.get(id.trim())?.spec.name || id).join('、'));
+      }
+      if (args.include_arm_state) parts.push(t('poseTitle'));
+      if (args.include_arm_render) parts.push(t('armSkeleton'));
+      break;
+    case 'wam_start':
+    case 'wam_operate':
+      if (Number.isFinite(args.max_chunks)) parts.push(t('chunkLimit') + args.max_chunks + ' chunks');
+      break;
+  }
+  return parts.filter(Boolean).join(' · ');
+}
+const contextFields = new Map([
+  ['clear_motion_fault', ['clearReason', 'reason']],
+  ['monitor_manage', ['monitorGoal', 'goal']],
+  ['analyze_scene', ['sceneGoal', 'goal']],
+  ['wam_start', ['wamInstruction', 'prompt']],
+  ['wam_operate', ['wamInstruction', 'prompt']],
+]);
+function appendToolContext(node, entry) {
+  function appendLine(kind, label, value) {
+    if (typeof value !== 'string' || !value.trim()) return;
+    const line = el('p', kind);
+    line.append(el('span', '', t(label)), ' ', value);
+    node.append(line);
+  }
+  appendLine('tool-purpose', 'toolPurpose', toolPurpose(entry));
+  const context = contextFields.get(entry.tool);
+  if (context) appendLine('tool-context', context[0], entry.input?.[context[1]]);
+}
+function fitThinking(block) {
+  const text = block.querySelector('pre'), toggle = block.querySelector('button');
+  const expanded = block.classList.contains('expanded');
+  toggle.hidden = !expanded && text.scrollHeight <= text.clientHeight + 1;
+  toggle.setAttribute('aria-expanded', String(expanded));
+  toggle.textContent = t(expanded ? 'collapseThinking' : 'expandThinking');
+}
+const chatLog = $('messages');
+let followMessages = true, chatSession = null;
+// Remember the reader's position between polls. Appending messages changes the
+// distance to the bottom even when the reader has never scrolled.
+chatLog.addEventListener('scroll', () => {
+  if (!chatLog.clientHeight) return;
+  followMessages = chatLog.scrollHeight - chatLog.clientHeight - chatLog.scrollTop <= 1;
+});
+function showLatestMessage() {
+  if (followMessages && !$('panel-conversation').hidden) chatLog.scrollTop = chatLog.scrollHeight;
+}
+// Line wrapping depends on the panel width, including after switching tabs.
+new ResizeObserver(() => {
+  for (const block of chatLog.querySelectorAll('.thinking')) fitThinking(block);
+  showLatestMessage();
+}).observe(chatLog);
+function renderThinking(node, entry, keep) {
+  const id = 'thinking-' + entry.id;
+  keep.add(id);
+  let block = $(id);
+  if (!block) {
+    block = el('div', 'thinking');
+    block.id = id;
+    const head = el('div', 'thinking-head', t('thinking'));
+    const toggle = el('button', ''), text = el('pre', 'chat-text');
+    text.id = id + '-text';
+    toggle.type = 'button';
+    toggle.setAttribute('aria-controls', text.id);
+    toggle.onclick = () => { block.classList.toggle('expanded'); fitThinking(block); };
+    head.append(toggle);
+    block.append(head, text);
+    node.before(block);
+  }
+  const text = block.querySelector('pre');
+  if (text.textContent !== entry.thinking) {
+    text.textContent = entry.thinking;
+    fitThinking(block);
+    return true;
+  }
+  return false;
+}
+// Build the allowed Markdown elements directly. Raw HTML stays literal and images never load.
+function appendMarkdown(parent, tokens) {
+  for (const token of tokens) {
+    let node;
+    switch (token.type) {
+      case 'space': case 'def': continue;
+      case 'paragraph': node = el('p', ''); break;
+      case 'heading': node = el('h' + token.depth, ''); break;
+      case 'blockquote': case 'strong': case 'em': case 'del':
+        node = el(token.type, ''); break;
+      case 'hr': case 'br': parent.append(el(token.type, '')); continue;
+      case 'list':
+        node = el(token.ordered ? 'ol' : 'ul', '');
+        if (token.ordered) node.start = token.start;
+        appendMarkdown(node, token.items);
+        parent.append(node);
+        continue;
+      case 'list_item': node = el('li', token.task ? 'task-item' : ''); break;
+      case 'checkbox': parent.append(token.checked ? '☑ ' : '☐ '); continue;
+      case 'code':
+        node = el('pre', '');
+        node.append(el('code', '', token.text));
+        parent.append(node);
+        continue;
+      case 'codespan': parent.append(el('code', '', token.text)); continue;
+      case 'table': {
+        const scroll = el('div', 'markdown-table'), table = el('table', '');
+        for (const cells of [token.header, ...token.rows]) {
+          const row = table.insertRow();
+          for (const cell of cells) {
+            const column = el(cell.header ? 'th' : 'td', '');
+            column.style.textAlign = cell.align || 'left';
+            appendMarkdown(column, cell.tokens);
+            row.append(column);
+          }
+        }
+        scroll.append(table);
+        parent.append(scroll);
+        continue;
+      }
+      case 'link':
+        if (!/^https?:\/\//i.test(token.href)) {
+          appendMarkdown(parent, token.tokens);
+          continue;
+        }
+        node = el('a', '');
+        node.href = token.href;
+        node.target = '_blank';
+        node.rel = 'noopener noreferrer';
+        break;
+      case 'text':
+        if (token.tokens) appendMarkdown(parent, token.tokens);
+        else parent.append(token.text);
+        continue;
+      default: parent.append(token.text || token.raw); continue;
+    }
+    appendMarkdown(node, token.tokens);
+    parent.append(node);
+  }
+}
+function agentReply(text) {
+  const body = el('div', 'chat-markdown');
+  try {
+    appendMarkdown(body, window.marked.lexer(text, {gfm: true, breaks: true}));
+    return body;
+  } catch (error) {
+    // A parser failure must not interrupt state polling or hide the original reply.
+    console.warn('Markdown rendering failed', error.name);
+    return el('pre', 'chat-text', text);
+  }
+}
+const tokenNumber = new Intl.NumberFormat('zh-CN');
+function renderTokenUsage(usage) {
+  const panel = $('token-usage');
+  panel.hidden = !usage;
+  if (!usage) return;
+  const signature = JSON.stringify(usage);
+  if (panel.dataset.usage === signature) return;
+  panel.dataset.usage = signature;
+  panel.title = t('tokenHint');
+  const {main, monitor} = usage;
+  const sum = {
+    input: (main?.input ?? 0) + (monitor?.input ?? 0),
+    output: (main?.output ?? 0) + (monitor?.output ?? 0),
+    missing: !main || !monitor || main.missing || monitor.missing,
+  };
+  const rows = panel.querySelectorAll('tbody tr, tfoot tr');
+  const labels = [t('tokenInput'), t('tokenOutput'), t('tokenTotal')];
+  [main, monitor, sum].forEach((counts, index) => {
+    const values = counts && [counts.input, counts.output, counts.input + counts.output];
+    rows[index].querySelectorAll('td').forEach((cell, col) => {
+      const n = values?.[col];
+      const value = n == null || (counts.missing && !n) ? '—'
+        : (counts.missing ? '≥' : '') + tokenNumber.format(n);
+      cell.replaceChildren(el('span', '', labels[col]), ' ', value);
+    });
+  });
+  $('tokens-partial').hidden = !sum.missing;
+}
 function renderChat(agent) {
   renderMonitoring(agent);
+  renderTokenUsage(agent.token_usage);
   $('agent-status').textContent = !agent.connected ? t('agentPending') : agent.busy ? t('agentBusy') : t('agentReady');
   renderChatHint(agent);
   const active = agent.motion?.active?.tool;
@@ -330,22 +547,41 @@ function renderChat(agent) {
   $('stop-agent').disabled = stopping || state.enabling_arms || (!agent.busy && !active && (!taskOwner || busy));
   $('stop-agent').textContent = t(stopping ? 'stoppingAgent' : 'stopAgent');
   $('new-session').disabled = busy || stopping || state.enabling_arms || !agent.connected || agent.busy;
-  const container = $('messages'), atBottom = !$('panel-conversation').hidden && container.scrollHeight-container.scrollTop-container.clientHeight < 60;
+  if (chatSession !== agent.sessionId) {
+    chatSession = agent.sessionId;
+    followMessages = true;
+  }
+  let changed = false;
   const keep = new Set();
-  for (const entry of agent.messages || []) {
+  for (const message of agent.messages || []) {
+    const {thinking, ...entry} = message;
     const id = `chat-${entry.id}`; keep.add(id);
     let node = document.getElementById(id);
+    if (!node) { node = el('div', ''); node.id = id; chatLog.append(node); }
+    if (thinking && renderThinking(node, message, keep)) changed = true;
     const signature = JSON.stringify(entry);
-    if (node?.dataset.entry === signature) continue;
-    const opened = new Map([...node?.querySelectorAll('details') || []].map(d => [d.dataset.kind, d.open]));
-    if (!node) { node = el('div', `chat-entry ${entry.role}`); node.id = id; container.append(node); }
+    if (node.dataset.entry === signature) continue;
+    changed = true;
+    const opened = new Map([...node.querySelectorAll('details')].map(d => [d.dataset.kind, d.open]));
+    node.className = `chat-entry ${entry.role}`;
     node.dataset.entry = signature;
     const result = entry.role === 'tool' ? toolResult(entry) : null;
     const failed = ['failed', 'error'].includes(entry.status) || result?.state === 'failed' || result?.operation?.state === 'failed';
     node.classList.toggle('tool-failed', entry.role === 'tool' && failed);
-    node.replaceChildren(el('div', 'chat-label', `${time(entry.t)} · ${t(entry.role)}${entry.tool ? ' · '+entry.tool : ''}${entry.status ? ' · '+t(failed ? 'failed' : entry.status) : ''}`));
+    const label = [time(entry.t), entry.tool || t(entry.role), entry.status && t(failed ? 'failed' : entry.status)];
+    node.replaceChildren(el('div', 'chat-label', label.filter(Boolean).join(' · ')));
     if (entry.role === 'tool') {
-      node.append(el('p', 'tool-summary', resultSummary(result, failed ? 'failed' : entry.status)));
+      appendToolContext(node, entry);
+      const summary = resultSummary(result, failed ? 'failed' : entry.status);
+      const compact = !failed && !node.querySelector('.tool-context') && !result?.warning
+        && (entry.tool === 'monitor_wait' || summary.length <= 30);
+      node.classList.toggle('tool-compact', compact);
+      if (compact) {
+        const head = el('div', 'tool-head');
+        head.append(...node.children);
+        node.append(head);
+      }
+      node.append(el('p', 'tool-summary', summary));
       if (entry.input !== undefined && entry.input !== null) {
         const empty = typeof entry.input === 'object' && !Object.keys(entry.input).length;
         const detail = details(empty ? t('noArguments') : entry.input, t('toolArguments'));
@@ -355,10 +591,12 @@ function renderChat(agent) {
         const detail = details(result, t('toolResult'));
         detail.dataset.kind = 'result'; detail.open = opened.get('result') ?? false; node.append(detail);
       }
-    } else if (entry.text) node.append(el('pre', 'chat-text', entry.text));
+    } else if (entry.text) {
+      node.append(entry.role === 'assistant' ? agentReply(entry.text) : el('pre', 'chat-text', entry.text));
+    }
   }
-  for (const node of [...container.children]) if (!keep.has(node.id)) node.remove();
-  if (atBottom) container.scrollTop = container.scrollHeight;
+  for (const node of [...chatLog.children]) if (!keep.has(node.id)) node.remove();
+  if (changed) showLatestMessage();
 }
 async function poll() {
   if (stopped) return;

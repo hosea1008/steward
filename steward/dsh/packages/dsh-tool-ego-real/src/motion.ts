@@ -69,11 +69,11 @@ export function apply(ctx: Context): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'load_arms_position',
-    description: 'Physically move both arms to a named pose saved by record_arms_position for this robot. Use only for an explicit request to restore or load a pose. Check the exact name with list_arms_positions first. Interpolate from current measurements without zeroing. Grippers follow by default and may release or grasp objects. Joint-space interpolation has no collision planning. Ask only for a missing name. Require state=succeeded and arrival_confirmed=true for joint arrival. If gripper_arrival_confirmed=false, report the warning without retrying or stopping the arms. Never infer grasp success from joint arrival.',
+    description: 'Physically move both arms to a named pose saved by record_arms_position for this robot. Use only for an explicit request to restore or load a pose. Check the exact name with list_arms_positions first. Interpolate from current measurements without zeroing. Keep both gripper targets unchanged by default. Restore recorded openings only when explicitly requested, as this can release or grasp objects. Joint-space interpolation has no collision planning. Ask only for a missing name. Require state=succeeded and arrival_confirmed=true for joint arrival. If gripper_arrival_confirmed=false, report the warning without retrying or stopping the arms. Never infer grasp success from joint arrival.',
     parameters: {
       name: { type: 'string', required: true, description: 'Exact recorded pose name, 1–128 characters. Never guess or substitute a different pose.' },
-      speed_percent: { type: 'number', description: 'Integer 1–200, default 100. Sets the trajectory rate limit in degrees/s for joints and mm/s for grippers. The Piper controller speed is capped at 100%. Values over 100 affect only interpolation. Minimum trajectory duration is one second.' },
-      follow_gripper: { type: 'boolean', description: 'Default true follows the recorded openings of both grippers. Set false for joints only, keep grippers unchanged, 夹爪不动 or 只动关节. Do not ask when omitted.' },
+      speed_percent: { type: 'number', description: 'Integer 1–100, default 80. Sets the Piper controller speed percentage and the trajectory rate limit in degrees/s for joints and mm/s for grippers. Minimum trajectory duration is one second.' },
+      follow_gripper: { type: 'boolean', description: 'Default false moves joints only and keeps both gripper targets unchanged. Set true only for an explicit request to restore the recorded gripper openings. Do not ask when omitted.' },
     }, output, execute: async (args, exec) => json(await manipulation.loadArmsPosition(args, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({

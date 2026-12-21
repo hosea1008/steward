@@ -168,7 +168,7 @@ export interface EgoManipulation {
    */
   listArmsPositions(signal?: AbortSignal): Promise<JsonObject>
   /** Move both arms and optionally both grippers from fresh measured positions.
-   * @param request - pose name, optional trajectory speed (1–200%, default 100%, controller capped at 100%) and gripper following (true).
+   * @param request - pose name, optional trajectory and controller speed (1–100%, default 80%) and gripper following (default false).
    * @param signal - cancel interpolation and request an electronic stop.
    * @returns joint arrival and separate gripper feedback when following, or failure with stop evidence.
    */

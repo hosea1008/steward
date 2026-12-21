@@ -205,13 +205,19 @@ class Console:
                             and now - self.health_at <= self.config['stale_after_s'])
                     cameras.append({**camera, 'live': live, 'received_at': frame[2] if frame else None,
                                     'age_s': round(now-frame[1], 2) if frame else None})
-            return dict(phase=self.phase, generation=self.generation, config=self.config,
-                        enable_nonce=self.enable_nonce if self.phase == 'connected' else None,
-                        enabling_arms=self.enabling_arms,
-                        devices=list(self.devices), cameras=cameras, runtime=self.runtime,
-                        runtime_error=self.runtime_error,
-                        agent=self.agent.state() if self.agent else {'connected': False, 'reason': 'Agent 未启用或配置尚未加载', 'messages': []},
-                        events=[e for e in self.events if e['id'] > since], cursor=self.sequence)
+            agent = self.agent
+            snapshot = dict(
+                phase=self.phase, generation=self.generation, config=self.config,
+                enable_nonce=self.enable_nonce if self.phase == 'connected' else None,
+                enabling_arms=self.enabling_arms,
+                devices=list(self.devices), cameras=cameras, runtime=self.runtime,
+                runtime_error=self.runtime_error,
+                agent=agent.state() if agent else {'connected': False, 'reason': 'Agent 未启用或配置尚未加载', 'messages': []},
+                events=[e for e in self.events if e['id'] > since], cursor=self.sequence)
+        # Disk reads must never hold the device lock or delay a stop request.
+        if agent and snapshot['agent'].get('sessionId'):
+            agent.chat.attach_thinking(snapshot['agent'])
+        return snapshot
 
     @contextmanager
     def _operator_action(self):

@@ -68,7 +68,7 @@ def providers():
     return available
 
 
-def analyze(provider, question, frames, cancelled, directory):
+def analyze(provider, question, frames, cancelled, directory, monitor_tokens):
     """Keep auxiliary inference tool-free. Kill its HTTP client when the task ends."""
     if provider not in providers():
         raise HttpError(400, '未配置该视觉服务')
@@ -80,6 +80,7 @@ def analyze(provider, question, frames, cancelled, directory):
         raise InterruptedError('观测已取消')
     with subprocess.Popen([sys.executable, '-m', __name__], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as proc:
+        usage = None
         try:
             while not cancelled() and time.monotonic() < deadline:
                 try:
@@ -90,12 +91,17 @@ def analyze(provider, question, frames, cancelled, directory):
                 if proc.returncode:
                     raise HttpError(502, '视觉请求失败或返回格式无效，任务效果未知')
                 result = json.loads(out)
+                usage = result.pop('usage', None)
                 (directory / 'result.json').write_bytes(out)
+                if result.get('invalid'):
+                    raise HttpError(502, '视觉请求失败或返回格式无效，任务效果未知')
                 return result
             if cancelled():
                 raise InterruptedError('观测已取消')
             raise HttpError(504, '视觉请求超时，任务效果未知')
         finally:
+            # Count the request once, even if the observation expires before publication.
+            monitor_tokens.add_vision(usage)
             if proc.poll() is None:
                 proc.kill()
 
@@ -120,10 +126,15 @@ def _vision(request):
     if key:
         headers['Authorization'] = 'Bearer ' + key
     with urlopen(Request(base.rstrip('/') + '/chat/completions', json.dumps(body).encode(), headers), timeout=12) as res:
-        value = json.loads(json.loads(res.read(65536))['choices'][0]['message']['content'])
-    if value['status'] not in ('normal', 'attention', 'unknown') or not isinstance(value['evidence'], str):
-        raise ValueError('invalid observation')
-    return dict(status=value['status'], evidence=value['evidence'][:1000], model=model)
+        response = json.loads(res.read(65536))
+    usage = response.get('usage')
+    try:
+        value = json.loads(response['choices'][0]['message']['content'])
+        if value['status'] not in ('normal', 'attention', 'unknown') or not isinstance(value['evidence'], str):
+            raise ValueError('invalid observation')
+    except (KeyError, IndexError, TypeError, ValueError):
+        return dict(invalid=True, usage=usage)
+    return dict(status=value['status'], evidence=value['evidence'][:1000], model=model, usage=usage)
 
 
 if __name__ == '__main__':

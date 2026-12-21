@@ -124,6 +124,13 @@ def test_asynchronous_motion_exclusive_and_normal_finish_distinct_from_cancellat
         assert result['operation']['task_success'] == 'unknown'
         assert m.state()['fault'] is None and m.state()['active'] is None
         assert invoke('wam_finish', op)['state'] == 'succeeded'
+        retry = {'operation_id': invoke('wam_start', WAM)['operation_id']}
+        assert retry != op
+        with pytest.raises(HttpError):
+            invoke('wam_finish', op)
+        assert invoke('wam_status', retry)['state'] == 'running'
+        assert invoke('wam_finish', retry)['state'] == 'finishing'
+        assert invoke('monitor_wait', retry)['operation']['state'] == 'succeeded'
         m.stop()
         assert m.state()['monitoring'] is None
         m.begin()
@@ -206,7 +213,8 @@ def test_visual_observer_calls_only_selected_model_and_retains_evidence(monkeypa
     def model(query, body):
         requests.append(body)
         content = json.dumps({'status': 'attention', 'evidence': 'fixture'})
-        return dict(choices=[dict(message=dict(content=content))])
+        return dict(choices=[dict(message=dict(content=content))],
+                    usage=dict(prompt_tokens=123, completion_tokens=7, total_tokens=130))
     server = JsonServer({('POST', '/chat/completions'): model}, name='vision-fixture').start()
     try:
         monkeypatch.setenv('STEWARD_LOCAL_VLM_MODEL', 'fixture')
@@ -221,6 +229,8 @@ def test_visual_observer_calls_only_selected_model_and_retains_evidence(monkeypa
             assert result['frames'][0]['camera'] == 'head'
             event = result['events'][0]
             assert event['kind'] == 'visual' and event['evidence'] == 'fixture'
+            assert 'usage' not in event
+            assert task.monitor_tokens.snapshot() == dict(input=123, output=7, missing=0)
             path = tmp_path/'observations'/task.id/event['evidence_id']
             assert (path/'input.json').exists() and (path/'result.json').exists()
             assert len(requests) == 1 and 'tools' not in requests[0]

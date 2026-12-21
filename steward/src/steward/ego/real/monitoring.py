@@ -10,6 +10,7 @@ import time
 
 from steward.net import HttpError
 from . import observation
+from .token_usage import TokenUsage
 from .pose_render import render_pose
 from .drivers.arm_position import frame_stream, read_frames
 
@@ -39,8 +40,9 @@ def prompt(text):
 class Task:
     """Observers publish evidence only. The foreground agent owns all decisions."""
 
-    def __init__(self, config, frames, poses=None):
+    def __init__(self, config, frames, poses=None, *, monitor_tokens=None):
         self.poses = poses
+        self.monitor_tokens = monitor_tokens if monitor_tokens is not None else TokenUsage()
         self.id = secrets.token_hex(10)
         self.config, self.frames = config, frames
         self.cv = threading.Condition()
@@ -391,7 +393,8 @@ class Task:
         frames = self._images(args)
         root = Path(self.config['wam']['log_dir']).expanduser() / 'observations' / self.id
         evidence_id = secrets.token_hex(8)
-        result = observation.analyze(args['provider'], prompt(args.get('goal')), frames, cancelled, root / evidence_id)
+        result = observation.analyze(args['provider'], prompt(args.get('goal')), frames, cancelled,
+                                     root / evidence_id, self.monitor_tokens)
         metadata = [{k: v for k, v in f.items() if k != 'jpeg'} for f in frames]
         return dict(**result, evidence_id=evidence_id, frames=metadata)
 

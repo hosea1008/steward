@@ -173,12 +173,14 @@ def test_factory_skill_policy_and_budgets():
     try:
         body=catalog.detail('factory-wam-operation')['text']
         assert [line for line in body.splitlines() if line.endswith('| 32 |')] == [
-            '| 取线缆 | use the right arm to pick up a cable from the box | 32 |',
             '| 提大塑料袋边缘 | use the right arm to pick up the edge of the large plastic bag from the box | 32 |',
             '| 提小塑料袋边缘 | use the right arm to pick up the edge of the small plastic bag from the box | 32 |',
             '| 取胶带 | use the right arm to pick up the tape from the box | 32 |',
         ]
+        assert '线缆' not in body and '线缆' not in catalog.detail('factory-wam-operation')['description']
         assert '没有归还预设' in body and 'wam_finish' in body
+        assert 'follow_gripper=false' in body and 'control_gripper' in body
+        assert '本体采集框' in body and '任务上下文指定的收尾步骤' in body
         assert 'task_success=unknown' in body and '不自动调用 `arms_zero`' in body
     finally: catalog.close()
 

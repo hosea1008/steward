@@ -8,7 +8,7 @@ import sys
 import time
 
 from .arm_zero import ZeroPreflightError, go_zero
-from .arm_restore import hold_position, restore
+from .arm_restore import PoseTrackingError, hold_position, restore
 from .manipulation import execution_timeout, resolve
 
 
@@ -16,7 +16,7 @@ class OperatorStop(KeyboardInterrupt):
     """The operator ended the current operation without requesting an electronic stop."""
 
 
-def operator_interruption(tool, arms, devices, commanded):
+def interrupt_operation(tool, arms, devices, commanded, *, tracking_error=None):
     """Run with exclusive access before SDK disconnect. Never replay a gripper command."""
     stop = dict(requested=True, command_stream_stopped=True, electronic_estop_requested=False,
                 physical_stop_confirmed=False)
@@ -33,11 +33,15 @@ def operator_interruption(tool, arms, devices, commanded):
             message = '无法确认关节保持，机械臂可能仍在运动，请立即检查现场'
     else:
         message = '已停止操作，本次尚未下发关节目标'
-    return dict(state='failed', error=message, physical_result='unknown', stop=stop,
-                finish_reason='operator_stop', execution_complete=False, task_success='unknown')
+    result = dict(state='failed', error=message, physical_result='unknown', stop=stop,
+                  finish_reason='operator_stop', execution_complete=False, task_success='unknown')
+    if tracking_error is not None:
+        result.update(error=f'{tracking_error}。{message}', finish_reason=tracking_error.reason,
+                      tracking=tracking_error.detail)
+    return result
 
 
-def cleanup(resources, failed, *, operator_stopped=False):
+def cleanup(resources, failed, *, preserve_enable=False):
     """Attempt both arms even if one fails; retain all cleanup errors, never imply physical rest."""
     errors, stops = [], []
     arms = []
@@ -48,7 +52,7 @@ def cleanup(resources, failed, *, operator_stopped=False):
             for robot in (resource.robot_l, resource.robot_r):
                 if robot is not None:
                     arms.append((robot, 'electronic_emergency_stop', (), 'disconnect'))
-    if failed and not operator_stopped:
+    if failed and not preserve_enable:
         for arm, method, args, _ in arms:
             try:
                 getattr(arm, method)(*args)
@@ -86,7 +90,7 @@ def run(request):
     feedback = {}
     preflight_rejected = False
     arms, devices, commanded = [], {}, set()
-    operator_stopped = False
+    preserve_enable = False
     recovery = request['tool'] == 'enable_arms'
     directory = Path(request['directory'])
     stop_file = None if recovery else directory / 'operator-stop'
@@ -151,9 +155,11 @@ def run(request):
             if locked:
                 signal.signal(signal.SIGINT, signal.SIG_IGN)
             result = {'state': 'failed', 'error': str(exc) or type(exc).__name__, 'physical_result': 'unknown'}
-            operator_stopped = isinstance(exc, OperatorStop)
-            if operator_stopped:
-                result = operator_interruption(request['tool'], arms, devices, commanded)
+            tracking = exc if request['tool'] == 'load_arms_position' and isinstance(exc, PoseTrackingError) else None
+            preserve_enable = isinstance(exc, OperatorStop) or tracking is not None
+            if preserve_enable:
+                result = interrupt_operation(request['tool'], arms, devices, commanded, tracking_error=tracking)
+            if isinstance(exc, OperatorStop):
                 try:
                     (directory / 'operator-stopped').touch()
                 except OSError as error:
@@ -173,8 +179,8 @@ def run(request):
                     signal.signal(sig, signal.SIG_IGN)
             # An arm already in emergency stop must not cause its healthy peer to lose support.
             failed = result is None or result['state'] != 'succeeded'
-            stop, errors = cleanup(resources, failed and not preflight_rejected, operator_stopped=operator_stopped)
-            if operator_stopped:
+            stop, errors = cleanup(resources, failed and not preflight_rejected, preserve_enable=preserve_enable)
+            if preserve_enable:
                 stop = result['stop']
             if result is None:
                 result = {'state': 'failed', 'physical_result': 'unknown'}

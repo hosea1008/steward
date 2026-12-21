@@ -14,6 +14,7 @@ import time
 
 from steward.net import CancellableHandler, HttpError, JsonServer
 from . import monitoring, observation
+from .token_usage import TokenUsage
 from .drivers import arm_position, arm_restore
 from .drivers.navigation import (Navigation, NavigationError, LINEAR_SPEED_M_S, ANGULAR_SPEED_RAD_S,
                                  MAX_LINEAR_SPEED_M_S, MAX_ANGULAR_SPEED_RAD_S)
@@ -90,6 +91,7 @@ class Motion:
         self.readers = {}
         self.frames = observation.Frames(config)
         self.poses = None
+        self.monitor_tokens = TokenUsage()
         self.task = None
         self.pending_turn = False
         self.http = JsonServer({
@@ -315,7 +317,7 @@ class Motion:
                 raise HttpError(409, '真机执行器正在关闭或仍有动作未结束')
             if self.task:
                 raise HttpError(409, '上一个任务尚未结束')
-            self.task = monitoring.Task(self.config, self.frames, self.poses)
+            self.task = monitoring.Task(self.config, self.frames, self.poses, monitor_tokens=self.monitor_tokens)
             self.accepting = True
             self.operator_stop.clear()
             self.cancel.clear()
