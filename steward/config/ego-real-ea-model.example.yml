@@ -1,7 +1,7 @@
 # ego-real 专用，复制到 $STEWARD_REAL_HOME/ea-model.patch.yml。
 # GPT Astra 接入时用部署方给出的真实 provider ID 和 model ID；
 # “GPT Astra”是计划使用的模型名称，不能据此推断 API 协议、URL 或模型标识。
-# 此项只选择 EA 的推理模型；ER 连接的 Cosmos WAM 不在这里配置。
+# 此项只选择 EA 的推理模型；ER 连接的 WAM 不在这里配置。
 - id: agent-default-model
   config:
     provider: !!js "process.env.STEWARD_REAL_EA_PROVIDER || (() => { throw Error('Set STEWARD_REAL_EA_PROVIDER') })()"

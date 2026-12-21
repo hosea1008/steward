@@ -76,6 +76,7 @@ class Motion:
         self.token = secrets.token_urlsafe(32)
         self.lock = threading.RLock()
         self.cancel = threading.Event()
+        self.operator_stop = threading.Event()
         self.done = threading.Event()
         self.done.set()
         self.accepting = False
@@ -264,7 +265,9 @@ class Motion:
             self.active = {'tool': 'enable_arms', 'arguments': {}}
         result = {'state': 'failed', 'error': '使能意外中断', 'physical_result': 'unknown'}
         try:
-            self.emit('INFO', 'arms', '操作员请求解除双臂电子急停并使能')
+            message = ('操作员请求激活 Cobot Magic 系统，确认就绪后恢复双臂使能'
+                       if 'system_activate_url' in self.config else '操作员请求解除双臂电子急停并使能')
+            self.emit('INFO', 'arms', message)
             # Complete verification even if the initiating tab closes after reset.
             worker = self.arm_factory(self.config, lambda: False)
             try:
@@ -314,6 +317,7 @@ class Motion:
                 raise HttpError(409, '上一个任务尚未结束')
             self.task = monitoring.Task(self.config, self.frames, self.poses)
             self.accepting = True
+            self.operator_stop.clear()
             self.cancel.clear()
 
     def monitor(self, tool, args, peer_gone=lambda: False):
@@ -382,15 +386,12 @@ class Motion:
             elif tool == 'move_for_duration':
                 driver = self.timed_move_factory(self.config['navigation'], cancelled)
                 result = driver.move(args)
-            elif tool == 'load_arms_position':
+            elif tool in ('wam_operate', 'arms_zero', 'load_arms_position', 'control_gripper'):
                 driver = self.arm_factory(self.config, cancelled)
-                result = driver.execute(tool, args, target=target)
-            elif tool in ('wam_operate', 'arms_zero', 'control_gripper'):
-                driver = self.arm_factory(self.config, cancelled)
-                if task:
-                    result = driver.execute(tool, args, finish=task.finish, progress=task.progress)
-                else:
-                    result = driver.execute(tool, args)
+                options = dict(finish=task.finish, progress=task.progress) if task else {}
+                if target is not None:
+                    options['target'] = target
+                result = driver.execute(tool, args, operator_stop=self.operator_stop, **options)
             else:
                 cfg = self.config['lift']
                 driver = self.lift_factory(cfg['port'], motor_id=cfg['motor_id'],
@@ -431,9 +432,12 @@ class Motion:
         self.emit('INFO' if result['state'] == 'succeeded' else 'ERROR', 'motion', '执行结果 ' + tool, result)
         return result
 
-    def stop(self):
-        """Cancel this turn and wait for the driver to report its stop outcome."""
+    def stop(self, *, operator=False):
+        """Revoke the turn first. Each driver stops on its own device thread."""
         with self.lock:
+            tool = (self.active or {}).get('tool')
+            if operator and not self.cancel.is_set():
+                self.operator_stop.set()
             self.cancel.set()
             self.accepting = False
             self.pending_turn = False
@@ -441,6 +445,8 @@ class Motion:
             readers = list(self.readers.items())
             for cancelled, _ in readers:
                 cancelled.set()
+        if operator:
+            self.emit('WARNING', 'motion', '操作员请求停止当前任务', {'tool': tool})
         if task:
             task.close()
         for _, done in readers:
@@ -451,7 +457,10 @@ class Motion:
                 self._latch_fault({'error': '停止等待超时，请现场检查或使用急停', 'physical_result': 'unknown'},
                                   (self.active or {}).get('tool'))
             raise HttpError(504, self.fault['error'])
-        return self.state()
+        state = self.state()
+        if operator:
+            state['interrupted_tool'] = tool
+        return state
 
     def close(self):
         """Revoke admission before stopping the private server; retain failures for the caller."""

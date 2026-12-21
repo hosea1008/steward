@@ -389,6 +389,12 @@ pre {
 .agent-status button {
   font-size:12px;
 }
+#stop-agent:enabled {
+  background:#9f302e;
+  border-color:#e46860;
+  color:#fff;
+  font-weight:700;
+}
 .agent-tabs {
   display:flex;
   gap:6px;

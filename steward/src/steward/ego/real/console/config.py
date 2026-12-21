@@ -8,6 +8,7 @@ import re
 from urllib.parse import urlsplit
 
 from ..arm_pose import validate_geometry
+from ..drivers.wam import adapter
 
 DEFAULT_CONFIG_DIR = Path(__file__).with_name('configs')
 
@@ -44,6 +45,8 @@ def validate(value: dict) -> dict:
         _text(value.get(field), field)
     for field in ('camera_status_url', 'runtime_url'):
         _url(value.get(field), field)
+    if 'system_activate_url' in value:
+        _url(value['system_activate_url'], 'system_activate_url')
     cameras = value.get('cameras')
     if not isinstance(cameras, list) or not cameras:
         raise ValueError('至少配置一路相机')
@@ -88,9 +91,8 @@ def validate(value: dict) -> dict:
     if type(lift.get('serial_timeout_s')) not in (int, float) or not .05 <= lift['serial_timeout_s'] <= 1:
         raise ValueError('lift.serial_timeout_s 必须在 0.05–1 之间')
     wam = value.get('wam')
-    if not isinstance(wam, dict) or wam.get('adapter') != 'cosmos-piper-v2':
-        raise ValueError('wam.adapter 必须为 cosmos-piper-v2')
-    for field in ('host', 'python', 'cosmos_repo', 'piper_client_dir', 'log_dir'):
+    driver = adapter(wam)
+    for field in ('host', 'python', 'log_dir', *driver.PATH_FIELDS):
         _text(wam.get(field), 'wam.' + field)
     for field, high in [('port', 65535), ('camera_width', 4096), ('camera_height', 4096), ('camera_fps', 60)]:
         if type(wam.get(field)) is not int or not 1 <= wam[field] <= high:

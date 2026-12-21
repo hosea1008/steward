@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from steward.ego.real.console import service
+from steward.ego.real.console import adapters, service
 from steward.ego.real.console.config import DEFAULT_CONFIG_DIR, load_configs, validate
 from steward.ego.real.console.server import make_server
 from steward.ego.real.console.service import Console
@@ -20,6 +20,7 @@ def config():
 @pytest.mark.parametrize('change', [
     lambda c: c.update(refresh_fps=0),
     lambda c: c.update(refresh_fps=True),
+    lambda c: c.update(system_activate_url='file:///activate'),
     lambda c: c.update(stale_after_s=c['health_interval_s']),
     lambda c: c['cameras'][0].update(snapshot_url='file:///etc/passwd'),
     lambda c: c['cameras'][0].update(snapshot_url='http://user:secret@localhost/frame'),
@@ -32,6 +33,24 @@ def test_invalid_deployment_fails_before_connections(change):
     change(value)
     with pytest.raises(ValueError):
         validate(value)
+
+
+def test_health_refreshes_can_links_after_reconnection(monkeypatch, tmp_path):
+    cfg = config()
+    monkeypatch.setattr(adapters, 'Path', lambda path: tmp_path)
+    monkeypatch.setattr(service, 'read_json', lambda url, timeout: {'topics': {}, 'mode': 'real'})
+    c = Console({cfg['id']: cfg})
+    c.devices = [adapters.arm_device(arm) for arm in cfg['arms']]
+    assert all(row['status'] == 'unavailable' for row in c.devices)
+    for side, state in [('left', 'up'), ('right', 'down')]:
+        device = tmp_path / ('can_' + side)
+        device.mkdir()
+        (device / 'operstate').write_text(state)
+    c._health(cfg)
+    assert [row['status'] for row in c.devices] == ['available', 'unavailable']
+    (tmp_path / 'can_right/operstate').write_text('up')
+    c._health(cfg)
+    assert all(row['status'] == 'available' for row in c.devices)
 
 
 def test_unknown_model_and_duplicate_profile_fail_at_launch(tmp_path):
@@ -170,7 +189,8 @@ def test_console_routes_only_operator_messages_and_stops_agent_before_unload(mon
         def send(self, text):
             calls.append(('send', text))
             return {'accepted': True}
-        def stop(self):
+        def stop(self, *, operator=False):
+            assert operator
             calls.append(('stop',))
             return {'active': None}
         def close(self):

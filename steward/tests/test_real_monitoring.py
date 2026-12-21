@@ -10,7 +10,7 @@ from steward.ego.real import observation
 from steward.ego.real.console import service
 from steward.ego.real.console.config import DEFAULT_CONFIG_DIR, load_configs
 from steward.ego.real.console.server import make_server
-from steward.ego.real.drivers.cosmos import ChunkControl, completion
+from steward.ego.real.drivers.veomni import ChunkControl, completion
 from steward.ego.real.monitoring import Task
 from steward.ego.real.motion import Motion
 from steward.net import HttpError, JsonServer, call
@@ -91,7 +91,8 @@ def test_asynchronous_motion_exclusive_and_normal_finish_distinct_from_cancellat
         def __init__(self, cfg, cancelled):
             self.cancelled = cancelled
 
-        def execute(self, tool, args, *, finish, progress):
+        def execute(self, tool, args, *, finish, progress, operator_stop):
+            assert not operator_stop.is_set()
             progress(dict(completed_chunks=1))
             assert finish.wait(2)
             assert not self.cancelled()
@@ -183,7 +184,7 @@ def test_stop_cancels_wam_and_unblocks_waiter():
         m.close()
 
 
-def test_cosmos_quit_ack_required_and_no_commands_in_finish_callback(tmp_path):
+def test_veomni_quit_ack_required_and_no_commands_in_finish_callback(tmp_path):
     sent = []
     control = ChunkControl(tmp_path, lambda *args: sent.append(args), lambda: None)
     assert control.boundary(0) == 'next'

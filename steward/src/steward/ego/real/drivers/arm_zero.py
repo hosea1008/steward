@@ -76,7 +76,7 @@ def enable_arms(arms, check):
             time.sleep(.02)
 
 
-def go_zero(arms, open_grippers, check, feedback=None):
+def go_zero(arms, open_grippers, check, feedback=None, *, commanded=None):
     """Return measured arrival after five fresh samples; speed fixed at 10%, no reset."""
     check_status(arms, check, preflight=True)
     targets = gripper_limits(arms, check) if open_grippers else {}
@@ -91,6 +91,7 @@ def go_zero(arms, open_grippers, check, feedback=None):
         check()
         arm.ModeCtrl(0x01, 0x01, ZERO_SPEED_PERCENT, 0x00)
         if open_grippers:
+            check()
             arm.GripperCtrl(targets[name], 1000, 0x01, 0)
     stable = 0
     started = time.time()
@@ -98,7 +99,10 @@ def go_zero(arms, open_grippers, check, feedback=None):
     while stable < 5:
         check()
         check_status(arms, check)
-        for _, arm in arms:
+        for name, arm in arms:
+            check()
+            if commanded is not None:
+                commanded.add(name)
             arm.JointCtrl(0, 0, 0, 0, 0, 0)
         time.sleep(.05)
         samples = {name: joint_sample(arm) for name, arm in arms}

@@ -57,9 +57,11 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 `wam_operate` 和 `arms_zero` 分别调用 `ctx.ego.manipulation.operateWam` / `zeroArms`；provider 均转发到 Motion `/execute`，与底盘和升降串行化。参数在打开进程或设备前由 `drivers/manipulation.py` 验证并解析默认值。地址、Python 环境和依赖路径只来自机器人配置；工具中没有物料判断、固定 prompt 或 chunk 数。`factory-wam-operation` 负责这些任务参数和后续顺序。`arms_zero.open_grippers` 可省略，运行时默认 true，归零时打开双夹爪；工具描述要求不再询问该可选参数，显式 false 保留夹爪目标。
 
-`drivers/cosmos.py` 隔离 Cosmos v2 握手及执行桥接；后续更换 WAM 接口时在驱动层提供适配器，并同步配置校验与模拟协议测试，不把协议或凭据塞进模型工具。`drivers/arm_zero.py` 保存独立双臂归零算法。worker 共用 `/tmp/piper-real-robot.lock`，禁止同本机遵守该锁的其他 Piper 客户端同时控制；不承诺阻止忽略该锁的外部程序。
+`drivers/wam.py` 的 `ADAPTERS` 统一供配置校验、设备列表和 worker 选择驱动。当前的 `drivers/veomni.py` 对接 VeOmni zhongzm。新增版本需注册驱动，提供 `NAME`、`PATH_FIELDS` 和 `execute`，验证握手、取消、反馈和正常停止，更新部署配置与模拟协议测试。部署地址和 SDK 路径由控制台管理，工具只接收任务参数。`drivers/arm_zero.py` 保存独立双臂归零算法。worker 共用 `/tmp/piper-real-robot.lock`，禁止同本机遵守该锁的其他 Piper 客户端同时控制；不承诺阻止忽略该锁的外部程序。
 
-WAM 的成功结果只表示有限 chunk 执行结束，保留 `task_success=unknown` 和 SDK 运动反馈。双臂归零以连续 5 次关节反馈判定到位。打开夹爪时，开度偏差超过 10 毫米只报告提示，查看 `gripper_arrival_confirmed` 和 `warning`，不可据此自动重试。归零前检查硬件急停状态，已有急停时拒绝执行。执行中取消、超时和错误会尝试双臂电子急停，可能导致双臂下落。任一连接/停止/清理失败均报告，不自动复位或重试。子进程 8 秒内未退出则强制终止，退出不代表设备停稳，Motion 保留故障。新增机械臂动作必须沿用此所有权与停止流程。
+WAM 的成功结果只表示有限 chunk 执行结束，保留 `task_success=unknown` 和 SDK 运动反馈。双臂归零以连续 5 次关节反馈判定到位。打开夹爪时，开度偏差超过 10 毫米只报告提示，查看 `gripper_arrival_confirmed` 和 `warning`，不可据此自动重试。归零前检查硬件急停状态，已有急停时拒绝执行。执行中非人工取消、超时和错误会尝试双臂电子急停，可能导致双臂下落。任一连接/停止/清理失败均报告，不自动复位或重试。子进程 8 秒内未退出则强制终止，退出不代表设备停稳，Motion 保留故障。新增机械臂动作必须沿用此所有权与停止流程。
+
+每个运动工具都应定义[人工停止任务](../../../src/steward/ego/real/console/README.md#人工停止任务)的行为。直接控制设备的驱动在等待及下发前检查取消信号，由持有连接的执行线程调用 `driver.stop()` 并报告反馈。独立机械臂 worker 接收 `operator_stop`，在每次发送前调用 `check()`，在 `arm_worker.operator_interruption` 中实现该工具的停止动作，释放设备前完成处理。禁止把人工停止当作任务成功或自动重试。测试应覆盖启动前、下发中、阻塞等待和反馈缺失，并验证停止后没有新动作。
 
 ## 底盘定时移动
 
@@ -69,4 +71,4 @@ WAM 的成功结果只表示有限 chunk 执行结束，保留 `task_success=unk
 
 操作员明确指令作为现场观察后的执行授权；模型可直接调用已注册工具，不为普通动作重复索取安全确认。工具描述区分执行失败与缺少独立物理效果验证，后者不单独增加审批步骤。故障锁、参数校验、限速和取消语义仍由运行时执行，故障恢复不能伪造操作员的停稳检查事实。
 
-交互策略的真实模型回归可用 `STEWARD_TEST_DIRECT_COMMANDS=1 STEWARD_PYTHON=python3 node --test steward/dsh/test/ego-direct-commands-live.test.mjs`，需预先设置 `DEEPSEEK_API_KEY`。它只连接隔离的模拟机器人接口，覆盖明确移动、双臂归零、归还后继续归零、缺失时长及已有故障；普通指令中不额外加入“已安全”或“无需确认”等提示。
+交互策略的真实模型回归可用 `STEWARD_TEST_DIRECT_COMMANDS=1 STEWARD_PYTHON=python3 node --test steward/dsh/test/ego-direct-commands-live.test.mjs`，需预先设置 `DEEPSEEK_API_KEY`。它只连接隔离的模拟机器人接口，覆盖明确移动、双臂归零、只读查询胶带预设、缺失时长及已有故障；普通指令中不额外加入“已安全”或“无需确认”等提示。

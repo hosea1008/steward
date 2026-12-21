@@ -1,5 +1,6 @@
 """Manual dual-arm recovery with synthetic CAN frames and a fake Piper SDK."""
 from contextlib import nullcontext
+import fcntl
 from types import SimpleNamespace
 import sys
 import threading
@@ -11,7 +12,7 @@ from steward.ego.real.console.server import make_server
 from steward.ego.real.console.service import Console
 from steward.ego.real.drivers import arm_recovery as recovery, arm_worker
 from steward.ego.real.motion import Motion, validate_arguments
-from steward.net import HttpError, call
+from steward.net import Binary, HttpError, JsonServer, call
 
 
 def config():
@@ -30,6 +31,16 @@ def test_worker_recovers_only_estopped_arms_and_requires_all_drives(monkeypatch,
     monkeypatch.setattr(arm_worker, 'open', lambda *a: (tmp_path/'lock').open('a+'), raising=False)
     monkeypatch.setattr(recovery, 'frame_stream', lambda devices, ids: nullcontext(devices))
     devices = {}
+    cfg = config()
+    activations = []
+    def activate(url):
+        assert not devices
+        activations.append(url)
+        clock.sleep(70)
+        return {'ok': True, 'message': 'ready'}
+    monkeypatch.setattr(recovery, 'activate_system', activate)
+    if case == 'ready':
+        cfg.pop('system_activate_url')
     class Arm:
         def __init__(self, device):
             self.side = device.removeprefix('can_')
@@ -46,7 +57,7 @@ def test_worker_recovers_only_estopped_arms_and_requires_all_drives(monkeypatch,
             self.enabled = False
         def EnableArm(self, *args):
             assert args == (7,2)
-            assert case == 'disabled' or clock.now >= 102.5
+            assert case == 'disabled' or clock.now >= 172.5
             self.calls.append('enable')
             if case != 'timeout': self.enabled = True
     def read(stream, check, timeout):
@@ -60,17 +71,21 @@ def test_worker_recovers_only_estopped_arms_and_requires_all_drives(monkeypatch,
             for cid in recovery.DRIVERS:
                 flag = 64 if arm.enabled else 0
                 if side == 'left' and cid == 0x266:
-                    if case == 'lost_enable' and clock.now > 107: flag = 0
+                    if case == 'lost_enable' and clock.now > 177: flag = 0
                     if case == 'driver_error': flag |= 4
                 data[cid] = (0, bytes([0,0,0,0,0,flag,0,0]))
             frames[side] = data
         return frames, 0, 0
     monkeypatch.setattr(recovery, 'read_frames', read)
     monkeypatch.setitem(sys.modules, 'piper_sdk', SimpleNamespace(C_PiperInterface_V2=Arm))
-    result = arm_worker.run(dict(tool='enable_arms', arguments={}, config=config(), directory=str(tmp_path)))
+    result = arm_worker.run(dict(tool='enable_arms', arguments={}, config=cfg, directory=str(tmp_path)))
+    assert activations == ([] if case == 'ready' else [cfg['system_activate_url']])
+    assert (tmp_path/'activated').exists() == bool(activations)
     assert set(devices) == {'left','right'}
     if case in ('both','right','ready','disabled'):
         assert result['state'] == 'succeeded'
+        if activations:
+            assert result['activation']['message'] == 'ready'
         for side, arm in devices.items():
             assert result['arms'][side]['enabled'] == [True]*6
             if case == 'both' or (case == 'right' and side == 'right'):
@@ -84,6 +99,55 @@ def test_worker_recovers_only_estopped_arms_and_requires_all_drives(monkeypatch,
         assert all(arm.calls[-1] == 'close' for arm in devices.values())
         if case in ('other_fault','driver_error','missing'):
             assert all(arm.calls == ['close'] for arm in devices.values())
+
+
+@pytest.mark.parametrize('case', ['ready', 'failed', 'unavailable', 'invalid', 'partial', 'locked', 'timeout'])
+def test_activation_is_exclusive_and_gates_sdk_recovery(monkeypatch, tmp_path, case):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setattr(arm_worker, 'open', lambda *a: (tmp_path/'lock').open('a+'), raising=False)
+    calls = []
+    def activate(query, body):
+        calls.append('activate')
+        if case == 'unavailable':
+            raise HttpError(503, '右主臂应答缺失')
+        if case == 'failed':
+            return {'ok': False, 'error': 'CAN 激活失败: private command'}
+        if case == 'invalid':
+            return Binary(b'not-json', 'text/plain')
+        return {'ok': True, 'steps': [{'step': 'arms', 'ok': case != 'partial'}]}
+    def recover(arms, check, feedback):
+        calls.append('recover')
+        check()
+        return {'state': 'succeeded'}
+    monkeypatch.setattr(recovery, 'recover', recover)
+    server = JsonServer({('POST','/api/system/activate'): activate}).start()
+    try:
+        cfg = config()
+        cfg['system_activate_url'] = server.url + '/api/system/activate'
+        if case == 'timeout':
+            def timeout(self, *args, **kwargs):
+                raise TimeoutError()
+            monkeypatch.setattr(recovery.HTTPConnection, 'request', timeout)
+        owner = tmp_path/'.cache/cobot_magic/teleop-owner'
+        owner.parent.mkdir(parents=True)
+        with owner.open('a+b') as lock:
+            if case == 'locked':
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            result = arm_worker.run(dict(tool='enable_arms', arguments={}, config=cfg, directory=str(tmp_path)))
+        if case == 'ready':
+            assert calls == ['activate', 'recover']
+            assert result['state'] == 'succeeded' and result['activation']['ok']
+        else:
+            assert result['state'] == 'failed' and not result['stop']['requested']
+            assert calls == ([] if case in ('locked', 'timeout') else ['activate'])
+            if case == 'unavailable':
+                assert '右主臂应答缺失' in result['error']
+            if case == 'failed':
+                assert 'CAN 激活失败' in result['error'] and 'private command' not in result['error']
+            if case == 'timeout':
+                assert '激活超时' in result['error']
+    finally:
+        server.stop()
 
 
 def test_console_single_use_recovery_preserves_unrelated_faults_and_rejects_busy_turns():

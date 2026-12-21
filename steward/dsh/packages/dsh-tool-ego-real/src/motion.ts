@@ -13,13 +13,13 @@ const wamParameters = {
   max_chunks: { type: 'integer', required: true, description: 'Finite number of server inference chunks, 1–1000; use skill or explicit operator value. No unlimited execution.' },
   timeout_s: { type: 'number', required: true, description: 'Whole operation deadline, 0.1–600 seconds, including startup and inference.' },
   control_mode: { type: 'string', enum: ['movej', 'movejs'], description: 'Joint controller mode; default movej. Speed remains fixed.' },
-  action_dt: { type: 'number', description: 'Controller step seconds, 0.01–0.2; default 0.02.' },
+  action_dt: { type: 'number', description: 'Controller step seconds, 0.01–0.2; default 0.05.' },
   model_fps: { type: 'number', description: 'Expected server FPS, 1–60; default 30. Mismatch fails before arm enable.' },
   expected_execute_steps: { type: 'integer', description: 'Optional required server execute_steps, 1–10000; mismatch fails before arm enable.' },
   wait_tol_deg: { type: 'number', description: 'Joint arrival diagnostic tolerance, 0.1–5 degrees; default 3.' },
   smooth_method: { type: 'string', enum: ['none', 'spline', 'savgol', 'butter'], description: 'Trajectory smoothing; default spline.' },
   smooth_factor: { type: 'number', description: 'Spline smoothing factor, 0–1; default 0.1.' },
-  v_max: { type: 'number', description: 'Smoother joint velocity limit in rad/s, 0.01–3; default 3, does not override fixed motor speed.' },
+  v_max: { type: 'number', description: 'Smoother joint velocity limit in rad/s, 0.01–3; default 2, does not override fixed motor speed.' },
   outlier_threshold: { type: 'number', description: 'Trajectory outlier threshold, 0.1–30 degrees; default 10.' },
   savgol_window: { type: 'integer', description: 'Odd filter window, 3–101; default 11, greater than savgol_order.' },
   savgol_order: { type: 'integer', description: 'Filter polynomial order, 1–10; default 2.' },
@@ -138,7 +138,7 @@ export function apply(ctx: Context): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'wam_operate',
-    description: 'Legacy blocking Cosmos execution, only for explicitly unmonitored requests. For monitored work use wam_start. Moves real arms at 25% without navigation or automatic zero. Execution cannot verify grasp or release. Never retry failures.',
+    description: 'Blocking WAM execution, only for explicitly unmonitored requests. For monitored work use wam_start. Moves real arms at 25% without navigation or automatic zero. Execution cannot verify grasp or release. Never retry failures.',
     parameters: wamParameters, output, execute: async (args, exec) => json(await manipulation.operateWam(args, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
@@ -202,7 +202,7 @@ function registerMonitoring(ctx: Context, monitor: EgoMonitoring): void {
     }, exec.signal), true),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'wam_start', description: 'Start real dual-arm Cosmos execution at the current pose, speed 25%. Load the operation skill and configure observation first. Returns operation_id immediately. Use monitor_wait next. No other motion until terminal. No automatic retry, zero or release.',
+    name: 'wam_start', description: 'Start real dual-arm WAM execution at the current pose, speed 25%. Load the operation skill and configure observation first. Returns operation_id immediately. Use monitor_wait next. No other motion until terminal. No automatic retry, zero or release.',
     parameters: wamParameters, output, execute: async (args, exec) => json(await monitor('wam_start', args, exec.signal)),
   })))
   for (const name of ['wam_status', 'wam_finish'] as const) {

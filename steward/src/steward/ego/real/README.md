@@ -57,7 +57,6 @@ PYTHONPATH=src python3 -m pytest --noconftest -q tests/test_real_ego.py
 
 ## 现场适配的核对依据
 
-- 小 agent 参考提交 `fd5c837` 的 `robot_agent/cosmos_backend.py` 把实际循环委托给 `cosmos_framework.inference.causal_action.piper_protocol.run_loop`，下传 `hardware.send_action` 和紧停检查。协议握手校验 v2、joint 模式、每臂 6 自由度和执行步数。需核实现场版本的所有输出路径，包括初始化、队列、收尾及夹爪保持。
-- `cobot_magic` 提交 `172721f` 提供 Piper CAN SDK 和 ROS 采集代码。`collect_data/inference_web.py` 指向仓库外的 `/home/agilex/models/lingbot-va-piper/client`；`collect_data/cosmos_web.py` 是 checkpoint 清单服务。小 agent 所需的 `cosmos_inference_config.json` 与仓库中另一个 `inference_config.json` 对应不同任务。
-- 核对部署机的 Cosmos 客户端、merged 驱动、配置与一次成功抓取的日志后，先读取实际相机和编码器，执行输出仅进记录器。原初始化包含 enable、切换模式以及部分模式的关节写入，不能用作只读采样入口。
+- 独立真机控制台通过 [WAM 驱动](drivers/wam.py) 选择 VeOmni zhongzm。服务端和客户端部署见[控制台配置](console/README.md#veomni-wam-与双臂归零部署)。模型工具和兼容运行时分开配置。
+- 验证客户端时先检查握手和模拟执行。真实设备初始化会使能和切换控制模式，不能用作只读采样入口。
 - 真机放行采用操作准入。部署验收需量测停止到停稳的时间、核对驱动队列与双臂持物反馈，验证宿主失联时的动作，并在没有旧 agent 路径或 editable install 的环境重跑。现有数值期限与 fake 停止反馈只用于软件验收。

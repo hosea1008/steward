@@ -228,10 +228,10 @@ class ConsoleAgent:
         self.chat.new_session()
         return self.state()
 
-    def stop(self):
-        """Cancel motion before terminating the model process and joining its turn."""
+    def stop(self, *, operator=False):
+        """Only the operator button selects the tool-specific interruption path."""
         try:
-            result = self.motion.stop()
+            result = self.motion.stop(operator=operator)
         finally:
             self.chat.stop_turn('robot')
         return result

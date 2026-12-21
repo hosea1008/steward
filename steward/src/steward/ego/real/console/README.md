@@ -31,7 +31,11 @@ PYTHONPATH=steward/src steward/.venv/bin/python -m steward.ego.real.console --ke
 
 真机连接完成后，右上角的“双臂使能”在空闲时可用。解除电子急停可能瞬间失电下落。点击前请确认两臂停稳且有可靠支撑、夹持物已固定或移除、人员已离开下落和夹持范围。单击即执行，无二次确认。只读模式、任务执行中或正在恢复时不可用。
 
-按钮直接请求 `POST /api/arms/enable`，携带当前连接代次、一次性请求值和当前故障编号。手动恢复不经过模型，未注册为工具。独立 worker 持有 Piper 和遥操作互斥锁，仅连接配置的左右臂。检测到电子急停时仅对急停侧发送复位，等待 2.5 秒再按需使能。驱动连续 6 秒核验左右臂状态和 12 个关节的独立反馈，成功后仅清除对应的双臂软件故障。不会发送运动、归零、夹爪指令或重试历史任务。底盘和升降故障保留。
+按钮请求 `POST /api/arms/enable`，携带当前连接代次、一次性请求值和当前故障编号。手动恢复不经过模型，未注册为工具。独立 worker 在激活和使能期间同时持有 Piper 和遥操作互斥锁。
+
+默认配置先调用 Cobot Magic 控制台的“一键激活系统”。本机 5000 端口的控制台服务需要已启动。`system_activate_url` 指向 `POST /api/system/activate`，服务会按需启动相机、等待 ROS Master、恢复 CAN 接口并启动缺失的机械臂节点，检查相机、左右主臂和从臂反馈。激活会清除遥操作暂停标记，释放互斥锁后可能恢复主从跟随。激活失败或超时会阻止后续复位和使能。超时后原服务可能仍在处理，请先检查其状态。未配置该地址的部署沿用直接恢复双臂的流程。加载配置和定期刷新 CAN 接口状态均不会触发激活。
+
+确认激活后，Steward 仅对处于电子急停的从臂发送复位，等待 2.5 秒再按需使能。驱动连续 6 秒核验左右臂状态和 12 个关节的独立反馈，成功后仅清除对应的双臂软件故障。Steward 不会发送运动、归零、夹爪指令或重试历史任务。底盘和升降故障保留。
 
 其他硬件故障、反馈缺失或使能未保持均报告失败，保留运动锁。两侧可能已部分恢复，请保持支撑并检查运行日志。关闭页面不会中断已开始的恢复。页面没有登录认证，请仅向可信操作员开放。双臂复位及使能使用 [Piper SDK](https://github.com/agilexrobotics/piper_sdk/blob/master/assets/double_piper.MD)。
 
@@ -93,7 +97,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 跟随夹爪时工具查询每侧夹爪行程。工具获取当前反馈，直接从实测位置插值，无需先归零。12 个关节和两个夹爪按同一条五次曲线进退，起止速度及加速度为零。每 20 毫秒下发一组目标，调度延迟时延长执行时间，不跳点追赶。`speed_percent` 默认 100，最大 200。该数值分别限制关节插值速度（度/秒）和夹爪插值速度（毫米/秒）。[Piper MOVE J 控制器](https://github.com/agilexrobotics/piper_sdk/blob/master/piper_sdk/interface/piper_interface_v2.py)的速度指令最高为 100%，实际发送的百分比见成功结果的 `controller_speed_percent`。超过 100 只提高插值速率上限。轨迹最短 1 秒，短行程可能耗时不变，实际运动速度取决于设备。只恢复位置，夹爪控制力矩沿用归零设置，录制时的速度、电流和力矩不会作为命令下发。
 
-关节和夹爪实测值可能略超指令边界。偏差在 1° 或 1 毫米内时使用最近合法值，目标修正列在 `limit_adjustments`，不改写原记录。更大偏差会被拒绝。受控轴反馈丢失、设备故障或关节跟踪偏差超过 5° 时停止执行。最后 5 秒内连续 5 次测得双臂关节与原记录误差不超过 1°，返回 `arrival_confirmed=true`。跟随夹爪时返回两侧目标开度、实际开度和误差（微米）。任一侧误差超过 1 毫米时返回 `gripper_arrival_confirmed=false` 和未到位提示。夹爪开度偏差不触发急停、故障锁或重试，关节到位也不代表夹持成功。整次执行最长 600 秒。运动中失败或取消会尝试双臂电子急停并保留故障，不能自动重试。
+关节和夹爪实测值可能略超指令边界。偏差在 1° 或 1 毫米内时使用最近合法值，目标修正列在 `limit_adjustments`，不改写原记录。更大偏差会被拒绝。受控轴反馈丢失、设备故障或关节跟踪偏差超过 5° 时停止执行。最后 5 秒内连续 5 次测得双臂关节与原记录误差不超过 1°，返回 `arrival_confirmed=true`。跟随夹爪时返回两侧目标开度、实际开度和误差（微米）。任一侧误差超过 1 毫米时返回 `gripper_arrival_confirmed=false` 和未到位提示。夹爪开度偏差不触发急停、故障锁或重试，关节到位也不代表夹持成功。整次执行最长 600 秒。运动中发生故障或非人工取消时会尝试双臂电子急停并保留故障，不能自动重试。人工点击“停止任务”时按实测关节角请求保持。
 
 ## 配置和代码位置
 
@@ -123,7 +127,21 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 保持发起任务的浏览器页签开启。页面每秒发送心跳，关闭、刷新或离线时尝试立即通知服务端，服务端在 5 秒未收到有效心跳后请求取消。浏览器冻结或后台节流也可能触发取消。其他页面不能代为续期。停止任务、断开配置和回合退出都会清理监控和未完成动作。回合当前限时 900 秒。控制台重启不会恢复动作或监控，日志和已保存的任务上下文仍保留。
 
-**注意**　取消正在执行的机械臂动作可能触发双臂电子急停并导致下落。取消请求无法证明设备已经停稳。浏览器心跳依赖控制台进程、网络和驱动响应，现场仍需独立的硬件保护。双臂使能按钮的人工恢复操作独立于 Agent 回合。
+### 人工停止任务
+
+操作员点击“停止任务”时，控制台立即拒绝本轮新动作，通知当前执行器停止，结束本轮监控和会话执行。按钮无需模型决策。停止后不续跑，不自动重发任务。中断的动作保留故障锁，网页区分停止请求、执行端反馈及尚未确认的物理状态。
+
+| 当前工具 | 人工停止处理 |
+| --- | --- |
+| `wam_start`、`wam_operate` | 向本次 worker 写入独立停止标记，在动作发送前检查，阻塞时用 SIGINT 中断。停止后续动作并断开本次推理连接，不等 chunk 结束，不主动失能、归零或开爪。已发送的单步目标仍可能执行。 |
+| `load_arms_position`、`arms_zero` | 中断插值或归零。对已经下发过关节目标的手臂，读取新的双臂 CAN 反馈，用实测关节角覆盖原目标，连续检查 5 次反馈，容差 1°。不改变夹爪目标。反馈缺失、保持失败或无法确认时，机械臂可能继续运动。 |
+| `control_gripper` | 阻止尚未下发的开合动作。已经发出的单次指令无法撤回。 |
+| `navigate_to_pose` | 若已下发任务，调用 NAVIS 的 `/agx_smach_operate` 结束本次导航，等待调度器确认。 |
+| `move_for_duration` | 停止速度指令流并写入零速度。 |
+| `lift_move` | 请求停止，检查连续两次零转速反馈。 |
+| 只读工具和监控 | 取消本轮读取和等待，同时停止当前仍在后台运行的 WAM。 |
+
+人工停止与 Agent 的 `wam_finish` 分开处理，后者按 chunk 正常收尾。Agent 的 `body_stop`、页面离线、超时和执行故障沿用原有取消或故障处理，可能触发双臂电子急停并导致下落。人工停止依赖浏览器、网络和驱动响应，无法保证即时物理停稳，不能替代硬件急停。双臂使能按钮独立于 Agent 回合。
 
 ### 工具和观测
 
@@ -153,7 +171,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 ### WAM 执行和停止
 
-`wam_start` 复用 `wam_operate` 的全部参数和串行运动限制，立即返回操作 ID。随后调用 `monitor_wait` 并传入该 ID。`wam_status` 可随时查询进度。模型推理和等待期间 WAM 连续执行，遇到监控事件不会自动暂停。判定已完成或需要正常收尾时调用 `wam_finish`，再等待终态。`finishing` 仅表示已请求结束，已经开始的 chunk 可以继续执行。只有 Cosmos 客户端确认到达边界才报告 `finish_reason=chunk_boundary`，先耗尽预算则为 `budget`。客户端缺少 `before_round` 时会在设备连接前拒绝监控式调用。
+`wam_start` 复用 `wam_operate` 的全部参数和串行运动限制，立即返回操作 ID。随后调用 `monitor_wait` 并传入该 ID。`wam_status` 可随时查询进度。模型推理和等待期间 WAM 连续执行，遇到监控事件不会自动暂停。判定已完成或需要正常收尾时调用 `wam_finish`，再等待终态。`finishing` 仅表示已请求结束，已经开始的 chunk 可以继续执行。VeOmni 在下一次推理前及推理返回后、执行前检查结束请求。前一块的反馈上传必须已获确认，尚未开始执行的预测可以丢弃。只有完成计数与执行报告一致时才报告 `finish_reason=chunk_boundary`，先耗尽预算则为 `budget`。
 
 提前正常结束不会主动归零、张爪或发送电子急停。任务效果需通过新画面验证，尤其要确认物料数量和实际持物情况。阻塞接口 `wam_operate` 保留给明确不需要中途监控的调用。故障、取消或结果未知时禁止自动重试和后续依赖动作。
 
@@ -168,17 +186,19 @@ node --check steward/src/steward/ego/real/console/static/app.js
 
 Python 测试使用模拟驱动，DSH 录制测试使用独立 HTTP 模型与设备接口，验证模型经 ctx.ego 调用清除故障、导航和升降工具、每轮上下文快照及清空后的续聊。真实模型只读验证可用 `--no-actuation` 启动后要求“只调用 ego_state，禁止任何运动”。这些检查不替代首次真机导航、升降和停止距离验收。
 
-## Cosmos WAM 与双臂归零部署
+## VeOmni WAM 与双臂归零部署
 
-`wam_operate` 必填 `prompt`、`max_chunks`（1–1000）和 `timeout_s`（0.1–600 秒）。工具还暴露关节控制模式、控制周期、模型频率校验、预期 execute_steps、平滑参数、夹爪比例和预测视频开关；定义及范围见模型工具描述。当前适配器支持 `movej` / `movejs`，机械臂速度固定 25%；不开放 CPV 或 EEF 模式。`arms_zero` 必填 `timeout_s`，`open_grippers` 可选、默认 true，固定 10% 速度；true 向双夹爪发送最大开度目标，可能释放持物，false 不改变夹爪目标。
+`wam_operate` 必填 `prompt`、`max_chunks`（1–1000）和 `timeout_s`（0.1–600 秒）。工具还暴露关节控制模式、控制周期、模型频率校验、预期 execute_steps、平滑参数、夹爪比例和预测视频开关；定义及范围见模型工具描述。当前适配器支持 `movej` / `movejs`，机械臂速度固定 25%。zhongzm 客户端默认控制周期 `action_dt=0.05` 秒，关节平滑速度上限 `v_max=2` rad/s，`model_fps=30` 用于校验模型频率。控制台不开放 CPV 或 EEF 模式。`arms_zero` 必填 `timeout_s`，`open_grippers` 可选、默认 true，固定 10% 速度；true 向双夹爪发送最大开度目标，可能释放持物，false 不改变夹爪目标。
 
-归零前若检测到硬件急停，工具拒绝执行。归零要求连续 5 次新反馈中全部 12 个关节距零位不超过 1°。打开夹爪时仍需有效开度反馈，左右夹爪各允许 10 毫米误差。超过时返回 `gripper_arrival_confirmed=false` 和提示，不因开度偏差等待、重试或急停。关节到位不能证明持物已释放。执行中取消或超时会请求双臂电子急停，机械臂可能下落。清除软件故障不会解除硬件急停。归零过程中如已采到反馈，失败结果中的 `last_feedback` 保存最近一次关节角度、夹爪开度和误差。
+归零前若检测到硬件急停，工具拒绝执行。归零要求连续 5 次新反馈中全部 12 个关节距零位不超过 1°。打开夹爪时仍需有效开度反馈，左右夹爪各允许 10 毫米误差。超过时返回 `gripper_arrival_confirmed=false` 和提示，不因开度偏差等待、重试或急停。关节到位不能证明持物已释放。执行中超时或非人工取消会请求双臂电子急停，机械臂可能下落。人工点击“停止任务”时请求保持实测关节角。清除软件故障不会解除硬件急停。归零过程中如已采到反馈，失败结果中的 `last_feedback` 保存最近一次关节角度、夹爪开度和误差。
 
-机器人 JSON 的 `wam` 配置保存 `adapter: cosmos-piper-v2`、`host`、`port`、`python`、`cosmos_repo`、`piper_client_dir`、`python_paths`、`environment`、`log_dir` 及 `camera_width/height/fps`。机械臂 CAN 和相机 ROS topic 复用 `arms` / `cameras`。使用自定义旧配置时，从[默认配置](configs/agilex-cobot-magic.json)补充 `wam`，核对本机路径与端口后重启；缺少配置会在启动时明确报错。
+在[机器人 JSON](configs/agilex-cobot-magic.json) 中选择 `wam.adapter` 为 `veomni-zhongzm`。独立启动匹配的 VeOmni 服务端，默认地址为 `127.0.0.1:8000`。控制台不启动或重启模型服务。设备列表只探测端口。执行时客户端先校验握手、VeOmni 实现、Unified55 格式、双臂自由度、整块执行步数和观测分组。旧的 Cosmos 服务即使返回相同的协议名也会被拒绝。握手不包含 checkpoint 名称及具体客户端版本，切换模型后需要核对服务端启动配置。
 
-执行桥接、子进程管理及归零算法均在 Steward 的 [drivers](../drivers) 内，不读取、导入或启动 `../agent`，也不读取其任务配置或 prompt。外部环境仍需安装设备与模型客户端库：当前 `wam.python` 为 `piper_new` 环境，提供 `piper_sdk`、`pyAgxArm`、ROS、OpenCV、NumPy、SciPy、msgpack 和 websockets 15+；`cosmos_repo` 指向已安装 Cosmos 客户端库，`piper_client_dir` 指向已验证的 Piper 相机/控制/平滑/记录库。迁移到另一台机器需要安装这些依赖并调整配置，不能只复制仓库后假设硬件 SDK 已存在。控制台 Python 与设备 worker Python 可以不同。
+`wam.client_server_dir` 指向版本目录中的 `client_server`，当前使用 `/home/agilex/models/server-client-versions/veomni/zhongzm/client_server`。每个独立 worker 直接加载该版本的 Piper 客户端，复用原版平滑、跨块五步余弦过渡和观测回传。模型按训练配置分段重置缓存，`max_chunks` 仍按整个任务计算。控制台不读取外部客户端 JSON 中的任务、录制或运动配置。
 
-每次调用保存到 `wam.log_dir` 下独立目录，包含请求、worker 日志、最终结果，以及 WAM SDK 生成的反馈、动作和视频记录。失败结果保留日志路径；超时或强制终止后物理状态未知，必须检查现场。WAM 执行完 chunk 不等于识别或验证物料操作成功，也不会自动归零；物料 prompt、预算和归还后归零顺序只在 `factory-wam-operation` skill 中维护。
+`wam.python` 指向 `piper_new` 的 Python，提供 `piper_sdk`、`pyAgxArm`、ROS、OpenCV、NumPy、SciPy、msgpack 和 websockets 15+。`piper_client_dir` 指向含 `real_robot_inference_merged.py` 的硬件库。迁移工位时核对 `host`、`port`、`python_paths`、`environment`、`log_dir`、`camera_width/height/fps`，CAN 设备和 ROS topic 取自 `arms` 与 `cameras`。Steward 不依赖 `../agent`、采集网页或旧的 Cosmos 客户端。
+
+每次调用保存到 `wam.log_dir` 下独立目录，包含请求、worker 日志、最终结果，以及 WAM SDK 生成的反馈、动作和视频记录。失败结果保留日志路径；超时或强制终止后物理状态未知，必须检查现场。WAM 执行完 chunk 不等于识别或验证物料操作成功，也不会自动归零；`factory-wam-operation` skill 中只保留线缆、大塑料袋边缘、小塑料袋边缘和胶带四项右臂预设，默认每项上限 32 个 chunk。迁移时需单独核对 Task Context 中的工位坐标。
 
 ## 按方向、速度、时间移动底盘
 

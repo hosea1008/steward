@@ -10,7 +10,7 @@ import threading
 import time
 
 from steward.net import HttpError
-from .adapters import BOOT_ADAPTERS, fetch, read_json
+from .adapters import BOOT_ADAPTERS, arm_device, fetch, read_json
 
 
 HEARTBEAT_TIMEOUT_S = 5.0
@@ -110,6 +110,7 @@ class Console:
                 agent.stop()
 
     def _health(self, config):
+        arms = {arm['id']: arm_device(arm) for arm in config['arms']}
         try:
             status = read_json(config['camera_status_url'], config['request_timeout_s'])
             topics = status.get('topics')
@@ -120,6 +121,7 @@ class Console:
         except Exception as exc:
             health, error = {c['id']: False for c in config['cameras']}, str(exc)
         with self.lock:
+            self.devices = [arms.get(device['id'], device) for device in self.devices]
             changed = health != self.camera_health
             self.camera_health, self.health_at = health, time.monotonic()
             if self.agent and hasattr(self.agent, 'frames'):
@@ -309,7 +311,7 @@ class Console:
             if self.agent is None:
                 raise HttpError(409, 'Agent 未启用')
             self.owner = None
-            return self.agent.stop()
+            return self.agent.stop(operator=True)
 
     def new_session(self, generation):
         """Serialize a conversation reset against sends and configuration changes."""

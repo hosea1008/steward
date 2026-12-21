@@ -11,8 +11,8 @@ import pytest
 
 from steward.ego.real.console.config import DEFAULT_CONFIG_DIR, load_configs
 from steward.ego.real.console.skills import SkillCatalog, SKILL_DIR
-from steward.ego.real.drivers import arm_worker, arm_zero, cosmos
-from steward.ego.real.drivers.manipulation import ArmWorker, resolve
+from steward.ego.real.drivers import arm_worker, arm_zero, veomni, wam
+from steward.ego.real.drivers.manipulation import ArmWorker, WAM_SPEED_PERCENT, resolve
 from steward.ego.real.motion import Motion
 from steward.net import HttpError
 
@@ -63,7 +63,7 @@ def test_failed_worker_latches_fault_and_prevents_followup():
     calls = []
     class Worker:
         def __init__(self, cfg, cancelled): pass
-        def execute(self, tool, args):
+        def execute(self, tool, args, *, operator_stop):
             calls.append(tool)
             return {'state': 'failed', 'physical_result': 'unknown', 'stop': {'physical_stop_confirmed': False}}
         def close(self): pass
@@ -81,7 +81,7 @@ def test_arm_execution_serializes_with_lift_and_receives_turn_cancel():
     started = threading.Event()
     class Worker:
         def __init__(self, cfg, cancelled): self.cancelled = cancelled
-        def execute(self, tool, args):
+        def execute(self, tool, args, *, operator_stop):
             started.set()
             while not self.cancelled(): time.sleep(.005)
             return {'state': 'failed', 'error': 'cancelled'}
@@ -172,10 +172,14 @@ def test_factory_skill_policy_and_budgets():
     catalog = SkillCatalog(SKILL_DIR)
     try:
         body=catalog.detail('factory-wam-operation')['text']
-        for budget in (8,5,13,18,4): assert f'| {budget} |' in body
-        assert '黑色盒子归还未接入' in body
-        assert 'Place the big black box' not in body
-        assert 'task_success=unknown' in body and '"open_grippers":true' in body
+        assert [line for line in body.splitlines() if line.endswith('| 32 |')] == [
+            '| 取线缆 | use the right arm to pick up a cable from the box | 32 |',
+            '| 提大塑料袋边缘 | use the right arm to pick up the edge of the large plastic bag from the box | 32 |',
+            '| 提小塑料袋边缘 | use the right arm to pick up the edge of the small plastic bag from the box | 32 |',
+            '| 取胶带 | use the right arm to pick up the tape from the box | 32 |',
+        ]
+        assert '没有归还预设' in body and 'wam_finish' in body
+        assert 'task_success=unknown' in body and '不自动调用 `arms_zero`' in body
     finally: catalog.close()
 
 
@@ -205,65 +209,113 @@ class C_PiperInterface_V2:
     assert json.loads((Path(result['log_dir'])/'request.json').read_text())['arguments']==ZERO
 
 
-def test_cosmos_handshake_rejects_mismatch_and_closes_before_hardware(monkeypatch):
-    closed=[]
-    class Connection:
-        def recv(self, **kw): return {'protocol':'wrong'}
-        def close(self): closed.append(True)
-    class Client:
-        def close(self): self.connection.close()
-    modules={
-        'cosmos_framework.inference.causal_action.client':SimpleNamespace(CausalPolicyClient=Client),
-        'cosmos_framework.inference.causal_action.wire':SimpleNamespace(unpackb=lambda x:x),
-        'cosmos_framework.inference.causal_action.piper_protocol':SimpleNamespace(CosmosProtocol=lambda *a: None),
-        'websockets.sync.client':SimpleNamespace(connect=lambda *a, **k:Connection()),
-    }
-    for name, module in modules.items(): monkeypatch.setitem(sys.modules,name,module)
-    with pytest.raises(ValueError, match='协议不兼容'):
-        cosmos.connect(SimpleNamespace(server_host='fixture',server_port=8000))
-    assert closed==[True]
+def test_zhongzm_defaults_preserve_task_inputs_and_fixed_speed():
+    params = resolve('wam_operate', WAM)
+    assert WAM_SPEED_PERCENT == 25
+    assert params['action_dt'] == .05 and params['v_max'] == 2
+    assert params['prompt'] == WAM['prompt'] and params['max_chunks'] == WAM['max_chunks']
+    assert resolve('wam_operate', dict(WAM, action_dt=.02, v_max=1))['action_dt'] == .02
 
 
-def test_cosmos_execution_preserves_prompt_budget_and_reports_unverified_task(monkeypatch, tmp_path):
-    calls=[]
+def test_only_registered_veomni_client_is_selected(tmp_path):
+    deployment = config()['wam']
+    assert wam.adapter(deployment) is veomni
+    with pytest.raises(ValueError, match='wam.adapter'):
+        wam.adapter(dict(deployment, adapter='cosmos-piper-v2'))
+    with pytest.raises(ValueError, match='client_server_dir'):
+        veomni.load_client(tmp_path)
+
+
+VEOMNI_META = dict(protocol='cosmos-causal-action-v2', implementation='veomni-observation-kv',
+                   mode='policy', action_dim=55, state_format='unified55-native', action_format='unified55-native',
+                   template_id='unified55-xyzw-absolute-gripper-hand-v4',
+                   camera_keys=['cam_high', 'cam_left_wrist', 'cam_right_wrist'],
+                   left_arm_dof=6, right_arm_dof=6, execute_steps=32)
+
+
+@pytest.mark.parametrize('change', [dict(implementation='causal-cosmos'), dict(mode='video'),
+                                    dict(left_arm_dof=7), dict(action_dim=14), dict(execute_steps=16),
+                                    dict(camera_keys=['head']), dict(template_id='different')])
+def test_veomni_handshake_closes_on_mismatch_before_hardware(change):
+    closed = []
+    client = SimpleNamespace(metadata=VEOMNI_META | change, close=lambda: closed.append(True))
+    sdk = SimpleNamespace(InferenceClient=lambda *a, **kw: client, CosmosProtocol=lambda *a: None)
+    with pytest.raises(ValueError, match='协议不兼容|execute_steps'):
+        veomni.connect(sdk, SimpleNamespace(server_host='fixture', server_port=8000), 32, lambda: None)
+    assert closed == [True]
+
+
+@pytest.mark.parametrize('finish,executed', [('blocking', 2), ('budget', 2), ('before', 0),
+                                           ('during_inference', 0), ('during_motion', 1)])
+def test_veomni_keeps_full_chunks_and_discards_unstarted_actions(monkeypatch, tmp_path, finish, executed):
+    calls = []
     class Robot:
         def enable(self): calls.append('enable'); return True
-        def set_speed_percent(self, speed): assert speed==25
+        def set_speed_percent(self, speed): assert speed == WAM_SPEED_PERCENT
     class Piper:
-        def __init__(self, **kw): self.robot_l=Robot(); self.robot_r=Robot()
+        def __init__(self, **kw): self.robot_l = Robot(); self.robot_r = Robot()
         def connect(self): calls.append('robot-connect')
     class Camera:
         def __init__(self, **kw): pass
         def start(self): calls.append('camera-start')
     class Logger:
         def __init__(self, *a): pass
-        def start(self, mode): assert mode=='movej'
+        def start(self, mode): assert mode == 'movej'
     class Report:
-        def __init__(self,cfg): self.data={}
+        def __init__(self, cfg): self.data = dict(completed_chunks=0)
+        def update(self, **values): self.data.update(values)
+    class Protocol:
+        def __init__(self, client, cfg):
+            self.observation_step = 0
+            self.execute_steps = client.metadata['execute_steps']
+        def infer(self, observation, stop_check):
+            calls.append('infer')
+            if finish == 'during_inference':
+                (tmp_path/'finish').touch()
+            return 'sample'
+    def connect(uri, control_mode, metadata_stop_check):
+        assert control_mode == 'joint' and not metadata_stop_check()
+        calls.append('handshake')
+        return SimpleNamespace(metadata=VEOMNI_META)
     def run_loop(piper, camera, protocol, cfg, logger, smoother, send_action, stop_check, report):
-        assert cfg.prompt==WAM['prompt'] and cfg.max_chunks==2
-        assert stop_check() is False
-        report.data.update(status='complete',completed_chunks=2,robot_commands_sent=64)
-    cfg=SimpleNamespace(**resolve('wam_operate',dict(WAM,smooth_method='none')),
+        assert cfg.prompt == WAM['prompt'] and cfg.max_chunks == 2
+        if finish == 'before':
+            (tmp_path/'finish').touch()
+        for i in range(cfg.max_chunks):
+            assert protocol.infer({}, stop_check=stop_check) == 'sample'
+            for _ in range(32):
+                send_action(piper, [], [], .05, .03, 'movej', False)
+                if finish == 'during_motion':
+                    (tmp_path/'finish').touch()
+            protocol.observation_step += 32
+            report.update(completed_chunks=i+1)
+        report.update(status='complete')
+    cfg = SimpleNamespace(**resolve('wam_operate',dict(WAM,smooth_method='none')),
         can_left='left',can_right='right',cam_high='head',cam_left='left',cam_right='right',
-        cam_width=640,cam_height=480,cam_fps=30)
-    hardware=SimpleNamespace(PiperController=Piper,CameraManager=Camera,InferenceLogger=Logger,
-        restore_movej_mode=lambda robot:None,send_action=lambda *a:None)
-    monkeypatch.setattr(cosmos,'configure',lambda *a:(hardware,cfg))
-    def connect(*a): calls.append('handshake'); return object()
-    monkeypatch.setattr(cosmos,'connect',connect)
+        cam_width=640,cam_height=480,cam_fps=30,server_host='fixture',server_port=8000)
+    hardware = SimpleNamespace(PiperController=Piper,CameraManager=Camera,InferenceLogger=Logger,
+        restore_movej_mode=lambda robot:None,send_action=lambda *a:calls.append('send'))
+    sdk = SimpleNamespace(CosmosProtocol=Protocol, RunReport=Report, run_loop=run_loop, InferenceClient=connect)
+    monkeypatch.setattr(veomni, 'configure', lambda *a:(sdk, hardware, cfg))
     monkeypatch.setitem(sys.modules,'rospy',SimpleNamespace(core=SimpleNamespace(is_initialized=lambda:True)))
-    monkeypatch.setitem(sys.modules,'cosmos_framework.inference.causal_action.piper_protocol',
-        SimpleNamespace(CosmosProtocol=lambda *a:object(),RunReport=Report,run_loop=run_loop))
-    resources=[]
-    with pytest.raises(RuntimeError, match='before_round'):
-        cosmos.execute(config(), WAM, str(tmp_path), resources, lambda: None, monitored=True)
-    assert not calls and not resources
-    result=cosmos.execute(config(),WAM,str(tmp_path),resources,lambda:None)
+    resources = []
+    result = veomni.execute(config(), WAM, str(tmp_path), resources, lambda: None, monitored=finish!='blocking')
     assert calls.index('handshake') < calls.index('enable')
-    assert result['execution_complete'] and result['task_success']=='unknown'
-    assert result['report']['completed_chunks']==2
-    assert [method for _,method in resources]==['close','stop','piper','logger']
+    assert calls.count('send') == executed*32
+    assert calls.count('infer') == executed + int(finish == 'during_inference')
+    assert result['execution_complete'] and result['task_success'] == 'unknown'
+    assert result['report']['completed_chunks'] == executed
+    assert result['finish_reason'] == ('budget' if executed == 2 else 'chunk_boundary')
+    assert [method for _,method in resources] == ['close','protocol','stop','piper','logger']
+
+
+@pytest.mark.parametrize('failed', [False, True])
+def test_veomni_drains_or_aborts_background_uploads_before_transport_cleanup(failed):
+    calls = []
+    protocol = SimpleNamespace(close=lambda *, abort: calls.append(('protocol', abort)))
+    client = SimpleNamespace(close=lambda: calls.append('socket'))
+    _, errors = arm_worker.cleanup([(client, 'close'), (protocol, 'protocol')], failed)
+    assert not errors and calls == [('protocol', failed), 'socket']
 
 
 @pytest.mark.parametrize('left,right', [(0, 0), (210, 1200), (10000, 10000), (10001, 0), (0, 25000)])

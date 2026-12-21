@@ -158,7 +158,30 @@ def errors(values, reference):
     return joints, grips
 
 
-def restore(arms, devices, target, args, check):
+def hold_position(arms, devices, commanded):
+    """Replace outstanding joint targets with fresh measurements, leaving grippers untouched."""
+    with arm_position.feedback_stream(devices, include_gripper=False) as stream:
+        current = measured(arms, stream, lambda: False, False)
+        targets = {side: bounded(current[side], None) for side in commanded}
+        failures = {}
+        for side, arm in arms:
+            if side in targets:
+                try:
+                    arm.JointCtrl(*targets[side])
+                except Exception as exc:
+                    failures[side] = str(exc)
+        if failures:
+            raise RuntimeError(f'关节保持指令发送失败。{failures}')
+        for _ in range(5):
+            time.sleep(PERIOD)
+            sample = measured(arms, stream, lambda: False, False)
+            if any(max(abs(a-b) for a, b in zip(sample[side], goal)) > 1000
+                   for side, goal in targets.items()):
+                raise RuntimeError('关节保持反馈偏差超过 1°')
+        return targets
+
+
+def restore(arms, devices, target, args, check, *, commanded=None):
     """Issue one common waypoint per tick. Never skip ahead after a delayed tick."""
     follow = args['follow_gripper']
     limits = gripper_limits(arms, check) if follow else {}
@@ -178,8 +201,11 @@ def restore(arms, devices, target, args, check):
             tick = time.monotonic()
             for side, arm in arms:
                 check()
+                if commanded is not None:
+                    commanded.add(side)
                 arm.JointCtrl(*waypoint[side][:6])
                 if follow:
+                    check()
                     arm.GripperCtrl(waypoint[side][6], 1000, 0x01, 0)
             current = measured(arms, stream, check, follow)
             joints, _ = errors(current, waypoint)

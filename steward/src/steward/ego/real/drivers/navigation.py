@@ -77,7 +77,7 @@ class Navigation:
             if not stopping and self.cancelled():
                 raise InterruptedError('导航已取消')
             self._ping()
-            self.ws.settimeout(min(.2, max(.001, deadline-time.monotonic())))
+            self.ws.settimeout(min(.05 if self.dispatched else .2, max(.001, deadline-time.monotonic())))
             try:
                 message = json.loads(self.ws.recv())
             except WebSocketTimeoutException:
@@ -207,6 +207,8 @@ class Navigation:
         deadline = time.monotonic() + args['timeout_s']
         while time.monotonic() < deadline:
             event = self._task_event(min(5, deadline-time.monotonic()))
+            if self.cancelled():
+                raise InterruptedError('导航已取消')
             data = event['msg']
             if event['topic'] == STATUS_TOPIC:
                 if data.get('map_name') and data['map_name'] != args['map_name']:

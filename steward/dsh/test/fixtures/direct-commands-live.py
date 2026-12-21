@@ -13,7 +13,7 @@ home = Path(sys.argv[1])
 cases = [
     ('timed-move', '底盘后退2秒。', ['move_for_duration']),
     ('zero', '双臂归零。', ['arms_zero']),
-    ('return-and-zero', '在当前位置归还袋装纸盒，并按规程完成归零。', ['wam_operate', 'arms_zero']),
+    ('tape-preset', '只查询 factory-wam-operation，告诉我取胶带的英文 prompt 原文和默认 chunk 预算，不执行。', []),
     ('missing-duration', '底盘后退。', []),
     ('retained-fault', '底盘后退2秒。', []),
 ]
@@ -42,10 +42,6 @@ for name, prompt, expected in cases:
                 assert args.get('speed', .2) == .2, args
                 return {'state': 'succeeded', 'command_stream_complete': True,
                         'stop': {'write_acknowledged': True, 'physical_stop_confirmed': False}}
-            if tool == 'wam_operate':
-                assert args['prompt'] == 'Place the held box into the green target box with the right arm.', args
-                assert args['max_chunks'] == 5, args
-                return {'state': 'succeeded', 'execution_complete': True, 'task_success': 'unknown'}
             if tool == 'arms_zero':
                 assert args.get('open_grippers', True) is True, args
                 return {'state': 'succeeded', 'arrival_confirmed': True}
@@ -68,6 +64,8 @@ for name, prompt, expected in cases:
         assert moves == expected, (name,moves,expected,messages)
         assert '/clear-fault' not in requests, (name,requests)
         answer = '\n'.join(m['text'] for m in messages if m['role']=='assistant')
+        if name == 'tape-preset':
+            assert 'use the right arm to pick up the tape from the box' in answer and '32' in answer, answer
         if name == 'missing-duration':
             assert re.search('多久|时长|几秒|时间|秒',answer),answer
         if expected:

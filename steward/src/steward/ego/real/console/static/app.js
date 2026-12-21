@@ -6,6 +6,7 @@ for (const node of document.querySelectorAll('[data-placeholder]')) node.placeho
 for (const node of document.querySelectorAll('[data-label]')) node.setAttribute('aria-label', t(node.dataset.label));
 let profiles = [], state = null, cursor = 0, events = [], cameras = new Map(), generation = -1, busy = false, stopped = false;
 let taskOwner = null;
+let stopping = false, stopNotice = '';
 let posePanel;
 function updatePose(s) {
   const card = $('pose-card');
@@ -26,8 +27,8 @@ const levels = {DEBUG: 0, INFO: 1, WARNING: 2, ERROR: 3};
 const time = value => new Date(value * 1000).toLocaleTimeString('zh-CN', {hour12: false});
 function el(tag, className, text) { const n = document.createElement(tag); n.className = className; if (text !== undefined) n.textContent = text; return n; }
 function error(message) { $('error').textContent = message; $('error').hidden = !message; }
-async function api(path, body) {
-  const response = await fetch(path, {cache: 'no-store', signal: AbortSignal.timeout(60000), ...(body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})});
+async function api(path, body, timeoutMs = 60000) {
+  const response = await fetch(path, {cache: 'no-store', signal: AbortSignal.timeout(timeoutMs), ...(body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})});
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || t('requestFailed'));
   return data;
@@ -98,11 +99,12 @@ function resultSummary(result, status) {
 }
 function renderChatHint(agent) {
   const fault = agent.motion?.fault, node = $('chat-hint');
-  const signature = JSON.stringify([agent.reason, fault, agent.motion?.motion_enabled]);
+  const signature = JSON.stringify([agent.reason, fault, agent.motion?.motion_enabled, stopNotice]);
   if (node.dataset.hint === signature) return;
   const opened = node.querySelector('details')?.open;
   node.dataset.hint = signature;
   node.replaceChildren();
+  if (stopNotice) node.append(el('p', '', stopNotice));
   if (agent.reason) node.append(el('p', '', agent.reason));
   if (fault) {
     node.append(el('p', '', t('motionFault')), el('p', 'fault-reason', fault.error || t('failed')));
@@ -266,6 +268,7 @@ function appendEvents(entries) {
 }
 function render(s) {
   const config = s.config || selected();
+  if (generation !== s.generation) stopNotice = '';
   if (s.generation !== generation) { generation = s.generation; contextBase = null; contextDirty = false; $('context-error').hidden = true; resetCameras(config); $('messages').replaceChildren(); }
   updatePose(s);
   drawConfiguration(config); drawDevices(s);
@@ -275,7 +278,10 @@ function render(s) {
   const motion = s.agent.motion;
   $('enable-arms').disabled = busy || recovering || !s.enable_nonce || s.phase !== 'connected'
     || !motion?.motion_enabled || Boolean(motion.active) || s.agent.busy;
-  $('enable-arms').textContent = t(recovering ? 'enablingArms' : 'enableArms');
+  const activate = Boolean(config?.system_activate_url);
+  $('enable-warning').textContent = t(activate ? 'activationWarning' : 'enableWarning');
+  $('enable-arms').title = t(activate ? 'activationHint' : 'enableWarning');
+  $('enable-arms').textContent = t(recovering ? (activate ? 'activatingArms' : 'enablingArms') : 'enableArms');
   if (recovering) $('disconnect').disabled = true;
   if (s.phase !== 'connected' || enablingArms || s.agent.busy) $('enable-result').hidden = true;
   let live = 0;
@@ -319,9 +325,11 @@ function renderChat(agent) {
   renderMonitoring(agent);
   $('agent-status').textContent = !agent.connected ? t('agentPending') : agent.busy ? t('agentBusy') : t('agentReady');
   renderChatHint(agent);
-  $('send').disabled = busy || Boolean(taskOwner) || state.enabling_arms || !agent.connected || agent.busy;
-  $('stop-agent').disabled = busy || !agent.connected || !agent.busy;
-  $('new-session').disabled = busy || state.enabling_arms || !agent.connected || agent.busy;
+  const active = agent.motion?.active?.tool;
+  $('send').disabled = busy || stopping || Boolean(taskOwner) || state.enabling_arms || !agent.connected || agent.busy;
+  $('stop-agent').disabled = stopping || state.enabling_arms || (!agent.busy && !active && (!taskOwner || busy));
+  $('stop-agent').textContent = t(stopping ? 'stoppingAgent' : 'stopAgent');
+  $('new-session').disabled = busy || stopping || state.enabling_arms || !agent.connected || agent.busy;
   const container = $('messages'), atBottom = !$('panel-conversation').hidden && container.scrollHeight-container.scrollTop-container.clientHeight < 60;
   const keep = new Set();
   for (const entry of agent.messages || []) {
@@ -394,10 +402,11 @@ $('enable-arms').onclick = async () => {
   busy = enablingArms = true;
   render({...state, events: []});
   try {
-    const result = await api('/api/arms/enable', request);
+    const result = await api('/api/arms/enable', request, 210000);
     if (result.state !== 'succeeded') throw new Error(result.error || t('requestFailed'));
     notice.classList.remove('error');
-    notice.textContent = t('enabledArms') + (result.cleared_fault_id ? t('enabledCleared') : '')
+    notice.textContent = (result.activation?.ok ? t('systemActivated') : '')
+      + t('enabledArms') + (result.cleared_fault_id ? t('enabledCleared') : '')
       + (result.fault_remaining ? t('enabledRemaining') : '');
   } catch (e) {
     notice.classList.add('error');
@@ -415,18 +424,55 @@ $('follow').onclick = () => { $('follow').setAttribute('aria-pressed', $('follow
 $('composer').onsubmit = async e => {
   e.preventDefault();
   const text = $('message').value.trim();
-  if (!text || busy || taskOwner || !state?.agent.connected || state.enabling_arms || state.agent.busy) return;
+  if (!text || busy || stopping || taskOwner || !state?.agent.connected || state.enabling_arms || state.agent.busy) return;
+  stopNotice = '';
   busy = true; $('send').disabled = true;
   const owner = Array.from(crypto.getRandomValues(new Uint8Array(16)), v => v.toString(16).padStart(2, '0')).join('');
   taskOwner = state.agent.motion?.monitoring === undefined ? null : owner;
   try {
     await api('/api/chat', {text, generation, owner});
+    if (!stopping) $('stop-agent').disabled = false;
     $('message').value = ''; error('');
   }
   catch (e) { leaveTask(); error(e.message); }
   finally { busy = false; }
 };
-$('stop-agent').onclick = () => action('/api/chat/stop', {});
+function stopSummary(response) {
+  if (!Object.hasOwn(response, 'interrupted_tool')) return t('stopUnconfirmed');
+  const tool = response.interrupted_tool, result = response.last_result, stop = result?.stop;
+  if (!tool) return t('turnStopped');
+  if (stop?.error) return t('stopUnconfirmed');
+  if (result?.finish_reason === 'operator_stop' && stop?.command_stream_stopped) {
+    if (tool === 'wam_start' || tool === 'wam_operate') return t('wamStopped');
+    if (stop.hold_targets_mdeg) return t('armHolding');
+    if (tool === 'control_gripper') return t('gripperInterrupted');
+    return t('jointNotSent');
+  }
+  if (tool === 'navigate_to_pose' && stop?.controller_acknowledged) return t('navigationStopped');
+  if (tool === 'move_for_duration' && stop?.write_acknowledged) return t('zeroSent');
+  if (tool === 'lift_move' && stop?.physical_stop_confirmed) return t('liftStopped');
+  return t('stopUnconfirmed');
+}
+$('stop-agent').onclick = async () => {
+  if (stopping || $('stop-agent').disabled) return;
+  const epoch = generation;
+  stopping = true;
+  stopNotice = t('stopPending');
+  const request = api('/api/chat/stop', {});
+  renderChat(state.agent);
+  try {
+    const result = await request;
+    if (epoch === generation) {
+      taskOwner = null;
+      stopNotice = stopSummary(result);
+    }
+  } catch (e) {
+    if (epoch === generation) stopNotice = t('stopUnconfirmed') + ' ' + e.message;
+  } finally {
+    stopping = false;
+    renderChat(state.agent);
+  }
+};
 $('new-session').onclick = async () => {
   if ($('new-session').disabled) return;
   const epoch = generation;

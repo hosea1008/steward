@@ -6,18 +6,20 @@ import json
 import math
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
 import time
 
 from steward.net import HttpError
 from . import arm_restore, gripper
+from .arm_recovery import ACTIVATION_TIMEOUT_S
 
 WAM_SPEED_PERCENT = 25
 
-# Runtime-owned defaults mirror the installed Cosmos joint client, not a material task.
-WAM_DEFAULTS = dict(control_mode='movej', action_dt=.02, model_fps=30., wait_tol_deg=3.,
-                    smooth_method='spline', smooth_factor=.1, v_max=3., outlier_threshold=10.,
+# Joint control defaults are independent of material prompts and chunk budgets.
+WAM_DEFAULTS = dict(control_mode='movej', action_dt=.05, model_fps=30., wait_tol_deg=3.,
+                    smooth_method='spline', smooth_factor=.1, v_max=2., outlier_threshold=10.,
                     savgol_window=11, savgol_order=2, butter_cutoff=5.,
                     left_gripper_scale=1., right_gripper_scale=1., gripper_close_threshold=.02,
                     save_prediction_video=False)
@@ -86,7 +88,7 @@ class ArmWorker:
         self.process = None
         self.result = None
 
-    def execute(self, tool, args, *, target=None, finish=None, progress=None):
+    def execute(self, tool, args, *, target=None, finish=None, progress=None, operator_stop=None):
         cfg = self.config['wam']
         root = Path(cfg['log_dir']).expanduser().resolve()
         root.mkdir(parents=True, exist_ok=True)
@@ -97,6 +99,8 @@ class ArmWorker:
             request['target'] = target
         if finish is not None:
             request.update(monitored=True, parent_pid=os.getpid())
+        if operator_stop is not None:
+            request['operator_interrupt'] = True
         request_path = directory / 'request.json'
         request_path.write_text(json.dumps(request), encoding='utf-8')
         env = dict(os.environ)
@@ -113,24 +117,39 @@ class ArmWorker:
             self.process = subprocess.Popen([cfg['python'], '-m', 'steward.ego.real.drivers.arm_worker',
                                              str(request_path)], stdout=log, stderr=subprocess.STDOUT,
                                             env=env, start_new_session=True)
-            deadline = time.monotonic() + execution_timeout(tool, args)
+            activating = tool == 'enable_arms' and 'system_activate_url' in self.config
+            timeout = execution_timeout(tool, args)
+            deadline = time.monotonic() + (ACTIVATION_TIMEOUT_S + 5 if activating else timeout)
             while self.process.poll() is None:
-                if self.cancelled() or time.monotonic() >= deadline:
-                    reason = '调用已取消' if self.cancelled() else '机械臂执行超时'
+                # Keep the original hard deadline on SDK calls even if ROS starts quickly.
+                if activating and (directory / 'activated').exists():
+                    activating = False
+                    deadline = time.monotonic() + timeout
+                cancelled = self.cancelled()
+                if operator_stop is not None and operator_stop.is_set():
+                    self._stop_execution(directory)
+                    break
+                if cancelled or time.monotonic() >= deadline:
+                    reason = '系统激活超时，就绪状态未知' if activating else '机械臂执行超时'
+                    if cancelled:
+                        reason = '调用已取消'
                     self._terminate()
                     break
                 if finish is not None:
                     if finish.is_set() and not sent:
                         (directory / 'finish').touch()
                         sent = True
-                    while True:
+                    while not self.cancelled():
                         pos = events.tell()
                         line = events.readline()
                         if not line.endswith('\n'):
                             events.seek(pos)
                             break
                         progress(json.loads(line))
-                time.sleep(.05)
+                if operator_stop is None:
+                    time.sleep(.05)
+                else:
+                    operator_stop.wait(.05)
         try:
             result = json.loads(result_path.read_text())
             if not isinstance(result, dict) or result.get('state') not in ('failed', 'succeeded'):
@@ -144,6 +163,27 @@ class ArmWorker:
         result['log_dir'] = str(directory)
         self.result = result
         return result
+
+    def _stop_execution(self, directory):
+        """Request the current tool's stop handler, interrupting blocked SDK waits."""
+        try:
+            (directory / 'operator-stop').touch()
+        except OSError:
+            # A full log volume must not suppress the independent interrupt.
+            self.process.send_signal(signal.SIGINT)
+        else:
+            # Allow an in-flight two-arm write to finish before interrupting a blocked SDK.
+            try:
+                self.process.wait(timeout=.08)
+                return
+            except subprocess.TimeoutExpired:
+                if not (directory / 'operator-stopped').exists():
+                    self.process.send_signal(signal.SIGINT)
+        try:
+            self.process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(timeout=2)
 
     def _terminate(self):
         if self.process is None or self.process.poll() is not None:

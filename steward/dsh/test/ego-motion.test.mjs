@@ -80,7 +80,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.match(system, /list_arms_positions/)
       assert.match(system, /control_gripper/)
       assert.match(JSON.stringify(request.messages), /manhattan-navigation/)
-      if (step === 7) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool')), /黑色盒子归还未接入/)
+      if (step === 7) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool')), /use the right arm to pick up the tape from the box/)
       if (step === 1) {
         const loaded = JSON.stringify(request.messages.filter(m => m.role === 'tool'))
         assert.match(loaded, /X 后 Y 的执行顺序/)
@@ -94,7 +94,7 @@ test('console native calls carry tool descriptions and the saved context on ever
         { name: 'navigate_to_pose', arguments: {x: 1.2, y: -0.4, heading_deg: 90, map_name: 'fixture-map', timeout_s: 20, position_tolerance_m: 0.05, heading_tolerance_deg: 2, linear_speed_m_s: .5, angular_speed_rad_s: .4} },
         { name: 'lift_move', arguments: {action: 'height', height_mm: 220, timeout_s: 15} },
         { name: 'skill', arguments: {name: 'factory-wam-operation'} },
-        { name: 'wam_operate', arguments: {prompt: 'Pick up one box from the material box and hold it steady with the right arm.', max_chunks: 8, timeout_s: 600} },
+        { name: 'wam_operate', arguments: {prompt: 'use the right arm to pick up the tape from the box', max_chunks: 32, timeout_s: 600} },
         { name: 'arms_zero', arguments: {timeout_s: 30} },
         { name: 'move_for_duration', arguments: {direction: 'backward', speed: .3, duration_s: 2} },
         { name: 'record_arms_position', arguments: {name: '准备', comment: '右臂靠近工作台'} },

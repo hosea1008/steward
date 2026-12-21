@@ -378,6 +378,45 @@ def test_navigation_rejects_actual_task_replacement_and_global_errors():
         nav.navigate(validate_arguments('navigate_to_pose', NAV))
 
 
+def test_operator_stop_ends_the_active_navigation_without_dispatching_another_goal():
+    running = threading.Event()
+    class ActiveNav(NavFixture):
+        def _task_event(self, timeout, **kwargs):
+            running.set()
+            assert m.cancel.wait(2)
+            return {'topic': STATUS_TOPIC, 'msg': {'status': 1}}
+        def _subscribe(self, topic):
+            assert topic == POSE_TOPIC
+        def _service(self, service, args, field, *, stopping=False):
+            assert stopping == (service == '/agx_smach_operate')
+            super()._service(service, args, field)
+        def _wait(self, predicate, timeout, *, stopping):
+            assert stopping
+            event = {'op': 'publish', 'topic': POSE_TOPIC, 'msg': pose(2)}
+            assert predicate(event)
+            return event
+    nav = ActiveNav([pose(0)])
+    def factory(cfg, cancelled):
+        nav.cancelled = cancelled
+        return nav
+    m = Motion(config(), lambda *a: None, navigation_factory=factory)
+    m.begin()
+    thread = threading.Thread(target=m.execute, args=('navigate_to_pose', NAV))
+    thread.start()
+    try:
+        assert running.wait(2)
+        state = m.stop(operator=True)
+        assert state['interrupted_tool'] == 'navigate_to_pose'
+        assert state['last_result']['stop']['controller_acknowledged']
+        assert not state['last_result']['stop']['physical_stop_confirmed']
+        assert [path for path, _ in nav.requests].count('/run_list_task') == 1
+        assert nav.requests[-1][0] == '/agx_smach_operate' and nav.requests[-1][1]['operate'] == 4
+        assert not nav.dispatched and not state['active']
+    finally:
+        m.close()
+        thread.join(2)
+
+
 def test_navigation_cancellation_ends_scheduler_despite_turn_cancellation():
     import json
     messages = deque()

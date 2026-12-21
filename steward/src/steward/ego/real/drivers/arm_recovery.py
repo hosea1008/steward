@@ -1,9 +1,12 @@
 """Operator-only Piper recovery. Never issue joint, mode, gripper or trajectory commands."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import fcntl
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
+import json
 import os
 from pathlib import Path
 import time
+from urllib.parse import urlsplit
 
 from .arm_position import frame_stream, read_frames
 
@@ -12,6 +15,47 @@ from .arm_position import frame_stream, read_frames
 DRIVERS = range(0x261, 0x267)
 STATUS_IDS = (0x2A1, *DRIVERS)
 ENABLED = 0x40
+# Cobot Magic can wait 30 s for ROS, 90 s for CAN and 20 s for device feedback.
+ACTIVATION_TIMEOUT_S = 165
+
+
+def activate_system(url):
+    """Use the Cobot Magic operator action once, directly, without following redirects."""
+    parsed = urlsplit(url)
+    connection = HTTPSConnection if parsed.scheme == 'https' else HTTPConnection
+    client = connection(parsed.hostname, parsed.port, timeout=ACTIVATION_TIMEOUT_S)
+    try:
+        path = parsed.path or '/'
+        client.request('POST', path + ('?' + parsed.query if parsed.query else ''), body=b'')
+        response = client.getresponse()
+        raw = response.read(65537)
+    except InterruptedError:
+        raise
+    except TimeoutError as exc:
+        raise RuntimeError('系统激活超时，Cobot Magic 可能仍在处理，请检查系统状态') from exc
+    except (OSError, HTTPException) as exc:
+        raise RuntimeError(f'系统激活结果未知，请检查 Cobot Magic 服务。{exc}') from exc
+    finally:
+        client.close()
+    if len(raw) > 65536:
+        raise RuntimeError('系统激活响应过大，无法确认就绪')
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise RuntimeError(f'系统激活响应无效（HTTP {response.status}）') from exc
+    if not isinstance(data, dict):
+        raise RuntimeError('系统激活响应缺少就绪状态')
+    steps = data.get('steps', [])
+    if (response.status != 200 or data.get('ok') is not True or not isinstance(steps, list)
+            or any(not isinstance(step, dict) or step.get('ok') is not True for step in steps)):
+        reason = data.get('error')
+        # The upstream CAN script can include its full command in a subprocess error.
+        if not isinstance(reason, str) or not reason:
+            reason = '未确认相机及主从臂就绪'
+        elif reason.startswith('CAN 激活失败:'):
+            reason = 'CAN 激活失败，请检查 Cobot Magic 服务日志'
+        raise RuntimeError(f'系统激活失败（HTTP {response.status}）{reason}')
+    return dict(ok=True, message=data.get('message'), steps=steps)
 
 
 def status(stream, check, *, allow_estop=False):
@@ -62,19 +106,26 @@ def restore_enable(arms, stream, check, feedback):
     return dict(state='succeeded', reset=reset, arms=current)
 
 
-def recover(config, check, feedback):
-    """Hold the local teleoperation gate in addition to the worker's Piper lock."""
-    from piper_sdk import C_PiperInterface_V2
-
-    devices = {arm['id']: arm['device'] for arm in config}
+@contextmanager
+def teleop_gate():
+    """Block teleoperation across both system activation and drive recovery."""
     gate = Path.home() / '.cache' / 'cobot_magic' / 'teleop-owner'
     gate.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with gate.open('a+b') as owner, ExitStack() as stack:
+    with gate.open('a+b') as owner:
         try:
             fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError('机械臂控制权正被占用，请先停止遥操作') from exc
         os.utime(owner.fileno(), None)
+        yield
+
+
+def recover(config, check, feedback):
+    """Open SDK ports only after the configured activation step has succeeded."""
+    from piper_sdk import C_PiperInterface_V2
+
+    devices = {arm['id']: arm['device'] for arm in config}
+    with ExitStack() as stack:
         arms = {}
         for side in ('left', 'right'):
             check()

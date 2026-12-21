@@ -34,7 +34,7 @@ def test_named_pose_uses_validated_snapshot_and_never_accepts_cross_robot_target
     calls = []
     class Worker:
         def __init__(self, cfg, cancelled): pass
-        def execute(self, tool, args, *, target):
+        def execute(self, tool, args, *, target, operator_stop):
             calls.append((tool, args, target))
             return {'state': 'succeeded'}
         def close(self): pass
@@ -89,7 +89,8 @@ def test_interpolation_bounds_every_axis_and_shares_one_progress_curve():
 
 
 @pytest.mark.parametrize('scenario', ['success', 'reduced', 'maximum', 'stalled', 'feedback_lost', 'cancel', 'limit',
-                                      'grip_offset', 'grip_blocked', 'joints_only', 'grip_fault'])
+                                      'grip_offset', 'grip_blocked', 'joints_only', 'grip_fault',
+                                      'operator', 'operator_no_feedback'])
 def test_worker_coordinates_both_arms_and_stops_on_failure(monkeypatch, tmp_path, scenario):
     initial = {s: values.copy() for s, values in START.items()}
     if scenario == 'grip_offset':
@@ -108,6 +109,7 @@ def test_worker_coordinates_both_arms_and_stops_on_failure(monkeypatch, tmp_path
             arms[side] = self
             self.current = initial[side].copy()
             self.sent = []
+            self.joint_commands = []
             self.closed = self.stopped = False
         def ConnectPort(self): pass
         def DisconnectPort(self): self.closed = True
@@ -122,6 +124,7 @@ def test_worker_coordinates_both_arms_and_stops_on_failure(monkeypatch, tmp_path
             return SimpleNamespace(time_stamp=clock.now, arm_status=SimpleNamespace(arm_status=0, err_code=0))
         def ModeCtrl(self, *args): assert args == (1, 1, 35 if scenario == 'reduced' else 100, 0)
         def JointCtrl(self, *values):
+            self.joint_commands.append(list(values))
             if scenario != 'stalled': self.current[:6] = values
             if scenario == 'joints_only': self.sent.append(self.current.copy())
         def GripperCtrl(self, opening, effort, code, reset):
@@ -133,6 +136,11 @@ def test_worker_coordinates_both_arms_and_stops_on_failure(monkeypatch, tmp_path
             self.sent.append(self.current.copy())
     def snapshot(stream, check, timeout):
         if len(arms['left'].sent) == 10:
+            if scenario.startswith('operator'):
+                if (tmp_path/'operator-stop').exists() and scenario == 'operator_no_feedback':
+                    raise TimeoutError('feedback lost')
+                (tmp_path/'operator-stop').touch()
+                check()
             if scenario == 'feedback_lost': raise TimeoutError('missing feedback')
             if scenario == 'cancel': raise InterruptedError('cancelled')
         if scenario == 'joints_only':
@@ -140,7 +148,7 @@ def test_worker_coordinates_both_arms_and_stops_on_failure(monkeypatch, tmp_path
         return {'arms': {s: dict(joint_angles_mdeg=a.current[:6], gripper_opening_um=a.current[6],
                                 gripper_status=65 if scenario == 'grip_fault' else 64) for s, a in arms.items()}}
     def stream(devices, *, include_gripper):
-        assert include_gripper == (scenario != 'joints_only')
+        assert include_gripper == (scenario != 'joints_only' and not (tmp_path/'operator-stop').exists())
         return nullcontext()
     monkeypatch.setattr(arm_position, 'feedback_stream', stream)
     monkeypatch.setattr(arm_position, 'read_snapshot', snapshot)
@@ -158,6 +166,19 @@ def test_worker_coordinates_both_arms_and_stops_on_failure(monkeypatch, tmp_path
     result = arm_worker.run(dict(tool=TOOL, arguments=args, config=config(),
                                  target=target, directory=str(tmp_path)))
     assert all(a.closed for a in arms.values())
+    if scenario.startswith('operator'):
+        assert result['finish_reason'] == 'operator_stop'
+        assert not result['stop']['electronic_estop_requested']
+        assert not result['stop']['physical_stop_confirmed']
+        assert all(not a.stopped and len(a.sent) == 10 for a in arms.values())
+        if scenario == 'operator_no_feedback':
+            assert result['stop']['error'] == 'feedback lost'
+            assert all(len(a.joint_commands) == 10 for a in arms.values())
+        else:
+            for side, arm in arms.items():
+                assert len(arm.joint_commands) == 11
+                assert arm.joint_commands[-1] == result['stop']['hold_targets_mdeg'][side] == arm.sent[-1][:6]
+        return
     if scenario in ('stalled', 'feedback_lost', 'cancel', 'limit', 'grip_fault'):
         assert result['state'] == 'failed' and all(a.stopped for a in arms.values())
         assert result['stop']['requested']

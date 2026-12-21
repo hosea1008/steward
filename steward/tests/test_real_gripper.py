@@ -94,7 +94,7 @@ def test_gripper_uses_motion_admission_and_retains_send_failure():
     calls = []
     class Worker:
         def __init__(self, config, cancelled): pass
-        def execute(self, tool, args):
+        def execute(self, tool, args, *, operator_stop):
             calls.append((tool, args))
             return {'state': 'failed', 'error': 'write error'}
         def close(self): pass
