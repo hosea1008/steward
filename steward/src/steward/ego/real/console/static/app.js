@@ -73,6 +73,11 @@ function resultSummary(result, status) {
   if (status === 'failed' && typeof result === 'string') return result.split('\n')[0];
   if (result && typeof result === 'object') {
     if (result.error) return String(result.error);
+    if (result.state === 'succeeded' && Number.isFinite(result.height_mm) && result.fault_bits != null) {
+      return [t('liftEncoder') + ' ' + result.height_mm + ' mm', result.speed_rpm + ' RPM',
+        result.origin === 'homed_this_boot' && t('liftHomed'),
+        result.fault_bits && t('liftFaultBits') + ' ' + result.fault_bits].filter(Boolean).join(' · ');
+    }
     if (result.operation?.state === 'failed') return result.operation.error || t('failed');
     const observations = [result.arm_pose_error, result.observation_error].filter(Boolean);
     if (result.events?.length) observations.unshift(...result.events.map(eventText));
@@ -86,6 +91,7 @@ function resultSummary(result, status) {
       const names = result.positions.map(p => p.name).join('、');
       return [names || t('noArmPositions'), result.warning].filter(Boolean).join(' · ');
     }
+    if (result.state === 'succeeded' && result.release_verified === false) return t('compositeCompleted');
     if (result.state === 'succeeded' && result.commanded_sides && result.arrival_checked === false) return t('gripperCommanded');
     if (result.gripper_arrival_confirmed === false && result.warning) return String(result.warning);
     if (result.state === 'succeeded' && result.command_stream_complete) return t('timedMoveUnverified');
@@ -119,8 +125,8 @@ function renderChatHint(agent) {
   node.hidden = !node.childNodes.length;
 }
 const toolLabels = new Map(Object.entries({
-  move_for_duration: 'toolTimedMove', wam_operate: 'toolWam', arms_zero: 'toolArmsZero',
-  navigate_to_pose: 'toolNavigate', lift_move: 'toolLift', control_gripper: 'toolGripper',
+  run_composite_skill: 'toolComposite', move_for_duration: 'toolTimedMove', wam_operate: 'toolWam', arms_zero: 'toolArmsZero',
+  navigate_to_pose: 'toolNavigate', lift_move: 'toolLift', get_lift_state: 'toolLiftState', control_gripper: 'toolGripper',
   list_arms_positions: 'toolListArms', record_arms_position: 'toolRecordArms', load_arms_position: 'toolLoadArms',
   clear_motion_fault: 'toolClearFault', get_navigation_state: 'toolNavigationState',
 }));
@@ -330,6 +336,11 @@ function toolPurpose(entry) {
   const parts = [t(label)];
   if (parts[0] === name) return '';
   switch (name) {
+    case 'run_composite_skill':
+      parts.push(args.name);
+      if ([args.x, args.y, args.heading_deg, args.height_mm].every(Number.isFinite))
+        parts.push(`(${args.x}, ${args.y}) m`, `${args.heading_deg}°`, `${args.height_mm} mm`);
+      break;
     case 'skill':
     case 'load_arms_position':
     case 'record_arms_position':
@@ -339,6 +350,7 @@ function toolPurpose(entry) {
       parts.push(t(args.side), t(args.action));
       break;
     case 'arms_zero':
+      if (Number.isFinite(args.speed_percent)) parts.push(args.speed_percent + '%');
       parts.push(t(args.open_grippers === false ? 'keepGrippers' : 'openGrippers'));
       break;
     case 'navigate_to_pose':
@@ -350,6 +362,7 @@ function toolPurpose(entry) {
       break;
     case 'lift_move':
       parts.push(args.action === 'home' ? t('liftHome') : Number.isFinite(args.height_mm) && args.height_mm + ' mm');
+      if (Number.isFinite(args.speed_rpm)) parts.push(args.speed_rpm + ' RPM');
       break;
     case 'monitor_manage':
       parts.push(t(args.action));
@@ -547,6 +560,8 @@ function renderChat(agent) {
   $('stop-agent').disabled = stopping || state.enabling_arms || (!agent.busy && !active && (!taskOwner || busy));
   $('stop-agent').textContent = t(stopping ? 'stoppingAgent' : 'stopAgent');
   $('new-session').disabled = busy || stopping || state.enabling_arms || !agent.connected || agent.busy;
+  $('thinking-level').disabled = $('new-session').disabled || !agent.thinking_level || Boolean(taskOwner);
+  $('thinking-level').value = agent.thinking_level || 'low';
   if (chatSession !== agent.sessionId) {
     chatSession = agent.sessionId;
     followMessages = true;
@@ -679,6 +694,7 @@ function stopSummary(response) {
   if (!Object.hasOwn(response, 'interrupted_tool')) return t('stopUnconfirmed');
   const tool = response.interrupted_tool, result = response.last_result, stop = result?.stop;
   if (!tool) return t('turnStopped');
+  if (tool === 'run_composite_skill') return t('compositeInterrupted');
   if (stop?.error) return t('stopUnconfirmed');
   if (result?.finish_reason === 'operator_stop' && stop?.command_stream_stopped) {
     if (tool === 'wam_start' || tool === 'wam_operate') return t('wamStopped');
@@ -710,6 +726,18 @@ $('stop-agent').onclick = async () => {
     stopping = false;
     renderChat(state.agent);
   }
+};
+$('thinking-level').title = t('thinkingLevel');
+$('thinking-level').onchange = async e => {
+  const epoch = generation, level = e.target.value;
+  busy = true; renderChat(state.agent);
+  try {
+    const result = await api('/api/chat/thinking', {generation: epoch, level});
+    if (epoch !== generation) return;
+    state.agent.thinking_level = result.thinking_level;
+    error('');
+  } catch (e) { error(e.message); }
+  finally { busy = false; if (state) renderChat(state.agent); }
 };
 $('new-session').onclick = async () => {
   if ($('new-session').disabled) return;

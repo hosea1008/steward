@@ -1,0 +1,212 @@
+"""Console-owned motion sequences. Only reviewed groups may overlap on the robot."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import math
+import threading
+
+from steward.net import HttpError
+from .drivers.lateral import MAX_SHIFT_SPEED, angle_error, lateral_axis
+
+TOOL = 'run_composite_skill'
+_DESTINATION = {'x', 'y', 'heading_deg', 'height_mm'}
+
+
+@dataclass(frozen=True)
+class Travel:
+    """A backward jog followed by a single lift spanning all Manhattan legs."""
+
+    retreat: dict
+    lift: dict
+    route: dict
+
+
+def validate(args):
+    if (not isinstance(args.get('name'), str) or not args['name']
+            or set(args) - {'name'} not in (set(), _DESTINATION)):
+        raise HttpError(400, '组合需提供 name，移动组合还需同时提供 x、y、heading_deg 和 height_mm')
+    return dict(args)
+
+
+def prepare(plans, args, load_pose, map_name, validate_arguments):
+    """Resolve all inputs before any motion, including the initial retreat."""
+    name = args['name']
+    if name not in plans:
+        raise HttpError(400, '未知组合，请重新加载 composite-skills 并核对名称')
+    plan = plans[name]
+    if isinstance(plan, Travel):
+        if not _DESTINATION.issubset(args):
+            raise HttpError(400, '移动组合缺少 x、y、heading_deg 或 height_mm')
+        lift = validate_arguments('lift_move', dict(plan.lift, height_mm=args['height_mm']))
+        if lift['height_mm'] < 150:
+            raise HttpError(400, '移动组合的升降柱高度不得低于 150 mm')
+        goal = validate_arguments('navigate_to_pose', {
+            **plan.route, 'map_name': map_name, 'x': args['x'], 'y': args['y'], 'heading_deg': args['heading_deg']})
+        return Travel(plan.retreat, lift, goal), {}
+    if set(args) != {'name'}:
+        raise HttpError(400, '此组合只接受 name，不能覆盖步骤参数')
+    targets = {}
+    for stage in plan:
+        for tool, args in stage:
+            if tool == 'load_arms_position':
+                key = (args['name'], args['follow_gripper'])
+                if key not in targets:
+                    targets[key] = load_pose(*key)
+    return plan, targets
+
+
+class _GroupStop:
+    """Ask the arm worker to hold on sibling failure without cancelling later turns."""
+
+    def __init__(self, operator_stop):
+        self.operator = operator_stop
+        self.failed = threading.Event()
+
+    def is_set(self):
+        return self.failed.is_set() or self.operator.is_set()
+
+    def wait(self, timeout):
+        return self.is_set() or self.operator.wait(timeout) or self.failed.is_set()
+
+
+def _check_start(sample, map_name):
+    """Require the selected map, valid localization and idle NAVIS before each phase."""
+    pose = sample.get('pose') or {}
+    status = sample.get('navigation_status') or {}
+    if (sample.get('pose_valid') is not True or sample.get('location_lost') is not False
+            or sample.get('map_name') != map_name or status.get('map_name') not in ('', map_name)
+            or not all(type(pose.get(k)) in (float, int) and math.isfinite(pose[k])
+                       for k in ('x', 'y', 'heading_deg'))):
+        return '未确认有效定位或当前导航地图不匹配'
+    if sample.get('scheduler_status') not in (0, 2, 3) or status.get('status') not in (0, 2, 3):
+        return '导航或调度未空闲，禁止继续移动'
+    return None
+
+
+def _waypoints(pose, goal, allow_shift=False):
+    """Keep X then Y. Only the cross-body leg may bypass point navigation."""
+    axis = lateral_axis(pose['heading_deg'], goal['heading_deg']) if allow_shift else None
+    if axis:
+        if abs(pose[axis] - goal[axis]) <= goal['position_tolerance_m']:
+            yield 'navigate_to_pose', goal
+            return
+
+        def shift(target):
+            return 'lateral_shift', {**target, 'axis': axis, 'linear_speed_m_s': MAX_SHIFT_SPEED,
+                                     'angular_speed_rad_s': 0}
+
+        negligible = min(.01, goal['position_tolerance_m'] / 2)
+        if axis == 'x' and abs(goal['y'] - pose['y']) > negligible:
+            yield shift(dict(goal, y=pose['y'], heading_deg=pose['heading_deg']))
+            yield 'navigate_to_pose', goal
+        else:
+            if axis == 'y' and abs(goal['x'] - pose['x']) > negligible:
+                yield 'navigate_to_pose', dict(goal, y=pose['y'])
+            yield shift(goal)
+        return
+    if pose['x'] != goal['x'] and pose['y'] != goal['y']:
+        yield 'navigate_to_pose', dict(goal, y=pose['y'], heading_deg=90 if goal['y'] > pose['y'] else -90)
+    yield 'navigate_to_pose', goal
+
+
+def _confirmed(tool, args, result):
+    if result.get('state') != 'succeeded':
+        return False
+    if tool == 'move_for_duration':
+        return (result.get('command_stream_complete') is True
+                and (result.get('stop') or {}).get('write_acknowledged') is True)
+    if tool in ('navigate_to_pose', 'lateral_shift'):
+        confirmed = (result.get('navigation_status') == 3 if tool == 'navigate_to_pose'
+                     else (result.get('stop') or {}).get('physical_stop_confirmed') is True)
+        return (confirmed
+                and 0 <= result.get('distance_error_m', math.inf) <= args['position_tolerance_m']
+                and 0 <= result.get('heading_error_deg', math.inf) <= args['heading_tolerance_deg'])
+    if tool == 'get_navigation_state':
+        return True
+    if tool == 'lift_move':
+        sample = result.get('feedback') or {}
+        height = sample.get('height')
+        return (type(height) in (float, int) and abs(height - args['height_mm']) < 2
+                and sample.get('speed_rpm') == 0 and sample.get('fault_bits') == 0)
+    if tool == 'control_gripper':
+        sides = ['left', 'right'] if args['side'] == 'both' else [args['side']]
+        return result.get('commanded_sides') == sides and result.get('action') == args['action']
+    return tool in ('load_arms_position', 'arms_zero') and result.get('arrival_confirmed') is True
+
+
+def run(name, plan, drive, cancelled, operator_stop, *, ranger=False):
+    """Keep one motion reservation until all stages have settled or the sequence stops."""
+    stages, targets = plan
+    interrupt = _GroupStop(operator_stop)
+    results = []
+
+    def halted():
+        return interrupt.is_set() or cancelled()
+
+    def execute(step):
+        tool, args = step
+        try:
+            target = targets[args['name'], args['follow_gripper']] if tool == 'load_arms_position' else None
+            feedback = drive(tool, args, target, halted, interrupt, on_failure=interrupt.failed.set)
+            if not _confirmed(tool, args, feedback):
+                interrupt.failed.set()
+                if feedback.get('state') != 'failed':
+                    feedback = {**feedback, 'state': 'failed', 'error': '缺少有效的动作完成反馈'}
+        except Exception as exc:
+            interrupt.failed.set()
+            feedback = dict(state='failed', error=str(exc), physical_result='unknown')
+        return dict(tool=tool, arguments=args, result=feedback)
+
+    def read_start(goal):
+        record = execute(('get_navigation_state', {'timeout_s': 5}))
+        results.append(record)
+        sample = record['result']
+        if sample['state'] == 'succeeded':
+            error = _check_start(sample, goal['map_name'])
+            if error:
+                sample.update(state='failed', error=error)
+                interrupt.failed.set()
+        return sample.get('pose')
+
+    if isinstance(stages, Travel):
+        start = read_start(stages.route)
+        stages = (
+            (('move_for_duration', stages.retreat),),
+            (('lift_move', stages.lift), ('manhattan_navigation', stages.route)),
+        )
+    for stage in stages:
+        if halted():
+            interrupt.failed.set()
+            break
+        if len(stage) == 1:
+            results.append(execute(stage[0]))
+            continue
+        lift, other = stage
+        if other[0] == 'manhattan_navigation':
+            pose = read_start(other[1])
+            if halted():
+                interrupt.failed.set()
+                break
+            allow_shift = (ranger and name == 'move_to_target'
+                           and angle_error(start['heading_deg'], other[1]['heading_deg']) <= 5)
+            sequence = list(_waypoints(pose, other[1], allow_shift))
+        else:
+            sequence = [other]
+        # One lift spans the entire sequence. Never queue the final goal before corner success.
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix='composite-lift') as pool:
+            future = pool.submit(execute, lift)
+            branch = []
+            for step in sequence:
+                if halted():
+                    interrupt.failed.set()
+                    break
+                branch.append(execute(step))
+            results.extend((future.result(), *branch))
+    report = dict(name=name, steps=results)
+    if any(step['tool'] == 'control_gripper' and step['arguments']['action'] == 'open' for step in results):
+        report['release_verified'] = False
+    if halted():
+        errors = [f"{s['tool']}: {s['result'].get('error', '未确认完成')}" for s in results
+                  if s['result']['state'] != 'succeeded']
+        return dict(report, state='failed', physical_result='unknown',
+                    error='组合已中止，请核对现场和各步结果。' + '；'.join(errors))
+    return dict(report, state='succeeded')

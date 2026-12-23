@@ -17,7 +17,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 LINEAR_SPEED_M_S = 0.2
 ANGULAR_SPEED_RAD_S = 0.2
 MAX_LINEAR_SPEED_M_S = 0.5
-MAX_ANGULAR_SPEED_RAD_S = 0.4
+MAX_ANGULAR_SPEED_RAD_S = 0.8
 POSE_TOPIC = '/agx_smach_state'
 STATUS_TOPIC = '/run_management/global_status'
 

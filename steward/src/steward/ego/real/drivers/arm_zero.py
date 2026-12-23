@@ -5,7 +5,8 @@ The caller owns CAN handles, stop on failure, and exclusive robot access.
 """
 import time
 
-ZERO_SPEED_PERCENT = 10
+DEFAULT_SPEED_PERCENT = 50
+MAX_SPEED_PERCENT = 100
 ZERO_GRIPPER_TOLERANCE_UM = 10_000
 
 
@@ -76,8 +77,10 @@ def enable_arms(arms, check):
             time.sleep(.02)
 
 
-def go_zero(arms, open_grippers, check, feedback=None, *, commanded=None):
-    """Return measured arrival after five fresh samples; speed fixed at 10%, no reset."""
+def go_zero(arms, open_grippers, check, feedback=None, *, speed_percent=DEFAULT_SPEED_PERCENT, commanded=None):
+    """Apply the same joint speed to both arms and require five fresh arrival samples."""
+    if type(speed_percent) is not int or not 1 <= speed_percent <= MAX_SPEED_PERCENT:
+        raise ValueError(f'speed_percent 必须是 1–{MAX_SPEED_PERCENT} 的整数')
     check_status(arms, check, preflight=True)
     targets = gripper_limits(arms, check) if open_grippers else {}
     enable_arms(arms, check)
@@ -89,7 +92,7 @@ def go_zero(arms, open_grippers, check, feedback=None, *, commanded=None):
         time.sleep(.02)
     for name, arm in arms:
         check()
-        arm.ModeCtrl(0x01, 0x01, ZERO_SPEED_PERCENT, 0x00)
+        arm.ModeCtrl(0x01, 0x01, speed_percent, 0x00)
         if open_grippers:
             check()
             arm.GripperCtrl(targets[name], 1000, 0x01, 0)
@@ -127,7 +130,8 @@ def go_zero(arms, open_grippers, check, feedback=None, *, commanded=None):
                             joint_sample_times=stamps, stable_samples=stable,
                             gripper_targets_um=targets, gripper_measured_um=measured, gripper_error_um=grips)
     check_status(arms, check)
-    result = {'state': 'succeeded', 'joint_error_mdeg': errors, 'gripper_error_um': grips,
+    result = {'state': 'succeeded', 'speed_percent': speed_percent,
+              'joint_error_mdeg': errors, 'gripper_error_um': grips,
               'open_grippers': open_grippers, 'gripper_targets_um': targets, 'arrival_confirmed': True}
     if open_grippers:
         if measured.keys() != targets.keys():

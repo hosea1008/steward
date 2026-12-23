@@ -326,6 +326,13 @@ class Console:
                 raise HttpError(409, '真机配置已切换或断开，请刷新后再新建会话')
             return self.agent.new_session()
 
+    def set_thinking_level(self, level, generation):
+        """Serialize main-model changes with operator messages and robot selection."""
+        with self._operator_action(), self.lock:
+            if self.phase != 'connected' or self.agent is None or generation != self.generation:
+                raise HttpError(409, '真机配置已切换或断开，请刷新后再设置思考档位')
+            return self.agent.chat.set_thinking_level(level)
+
     def set_context(self, text, previous, generation):
         """Reject edits for a disconnected or replaced robot before persisting task context."""
         with self.lifecycle, self.lock:

@@ -53,7 +53,20 @@ export function apply(ctx: Context): void {
   if (!manipulation.loadArmsPosition) throw new Error('real console tools require arm position loading support')
   if (!manipulation.listArmsPositions) throw new Error('real console tools require arm position listing support')
   if (!manipulation.controlGripper) throw new Error('real console tools require gripper control support')
+  if (!motion.readLiftState) throw new Error('real console tools require lift telemetry support')
+  if (!motion.runCompositeSkill) throw new Error('real console tools require composite motion support')
   if (ego.monitoring) registerMonitoring(ctx, ego.monitoring)
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'run_composite_skill',
+    description: 'Run a named automatic sequence declared in the current composite-skills SKILL.md. Read that skill first and select an exact steward-composite name matching the task. One blocking call executes all steps, joining each parallel group before continuing. For rapid repositioning with lift adjustment use move_to_target with all four target fields. It backs up once, then runs X-before-Y navigation at the speed caps in parallel with lift travel. Do not add a separate retreat. Omit target fields for placement. Never repeat internal steps. On interruption or failure inspect steps and stop. Gripper commands do not verify grasp or release.',
+    parameters: {
+      name: { type: 'string', required: true, description: 'Exact name in a steward-composite block. No inline steps or argument overrides.' },
+      x: { type: 'number', description: 'Travel only. Target X on the active map, meters.' },
+      y: { type: 'number', description: 'Travel only. Target Y on the active map, meters.' },
+      heading_deg: { type: 'number', description: 'Travel only. Final heading from map +X, -180 to 180 degrees.' },
+      height_mm: { type: 'integer', description: 'Travel only. Absolute lift target in mm, 150–750. Requires established lift origin.' },
+    }, output, execute: async (args, exec) => json(await motion.runCompositeSkill(args, exec.signal)),
+  })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'control_gripper',
     description: 'Open or close only the selected real grippers without moving arm joints. Use for explicit gripper-only commands. Opening may release objects and closing may pinch. Ask for a missing side or action. Success means the commands were issued. No arrival check, grasp or release verification. Never retry because a gripper might not reach its target. Failure or cancellation may leave a partial command.',
@@ -91,15 +104,15 @@ export function apply(ctx: Context): void {
     output, execute: async (args, exec) => json(await navigation.readState(args, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'ego_state', description: 'Read cached real-motion state, faults, configured map and fixed speed limits. Use list_arms_positions to find saved poses. Does not contact actuators or measure the current pose.',
+    name: 'ego_state', description: 'Read cached real-motion state, faults, configured map, speed limits and lift_origin. lift_origin.origin=homed_this_boot means the lift homed successfully during this host boot. Use list_arms_positions to find saved poses. Does not contact actuators or measure the current pose.',
     parameters: {}, output, execute: async (_, exec) => json(await ego.summary(exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'navigate_to_pose',
-    description: 'Move the real chassis to one absolute map pose. x/y are meters; heading_deg is degrees from map +X. Requires the named map already loaded and localized. Translation and rotation both default to 0.2; optional linear_speed_m_s is 0.1–0.5 m/s and angular_speed_rad_s is 0.1–0.4 rad/s. Hard caps cannot be overridden. Obstacle avoidance enabled. Use defaults without asking for speeds when the operator omits them. Blocks until success or failure; inspect state before dependent actions. Never retry an uncertain outcome. No object locations or routes are inferred.',
+    description: 'Move the real chassis to one absolute map pose. x/y are meters; heading_deg is degrees from map +X. Requires the named map already loaded and localized. Translation and rotation both default to 0.2; optional linear_speed_m_s is 0.1–0.5 m/s and angular_speed_rad_s is 0.1–0.8 rad/s. Hard caps cannot be overridden. Obstacle avoidance enabled. Use defaults without asking for speeds when the operator omits them. Blocks until success or failure; inspect state before dependent actions. Never retry an uncertain outcome. No object locations or routes are inferred.',
     parameters: {
       linear_speed_m_s: { type: 'number', description: 'Translation speed in m/s, 0.1–0.5; default 0.2. Reject values above the hard cap.' },
-      angular_speed_rad_s: { type: 'number', description: 'Rotation speed in rad/s, 0.1–0.4; default 0.2. Reject values above the hard cap.' },
+      angular_speed_rad_s: { type: 'number', description: 'Rotation speed in rad/s, 0.1–0.8; default 0.2. Reject values above the hard cap.' },
       x: { type: 'number', required: true, description: 'Absolute map X coordinate in meters.' },
       y: { type: 'number', required: true, description: 'Absolute map Y coordinate in meters.' },
       heading_deg: { type: 'number', required: true, description: 'Heading in degrees, -180 to 180.' },
@@ -119,11 +132,17 @@ export function apply(ctx: Context): void {
     }, output, execute: async (args, exec) => json(await motion.moveForDuration(args, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'get_lift_state',
+    description: 'Read the current lift column height and status directly from the motor controller. Returns encoder height_mm, speed_rpm, current_a, down_limit, up_limit and fault_bits. Read-only, including when motion is disabled or fault-latched. Unavailable during lift_move. state=succeeded means the read succeeded. Check fault_bits separately. origin=homed_this_boot and homed_at_unix_s record successful homing during this host boot. Use absolute height without another homing warning unless the lift separately lost power or feedback contradicts it. origin=unverified means no valid record, not a motor fault. Never move, stop or home the lift to answer a status query.',
+    parameters: {}, output, execute: async (_, exec) => json(await motion.readLiftState(exec.signal)),
+  })))
+  ctx.effect(() => ctx.tools.register(defineTool({
     name: 'lift_move',
-    description: 'Move the real lift. action=height sets an absolute integer height in mm (0–750); action=home moves DOWN to the physical limit and establishes zero, and must omit height_mm. Homing is explicit, never automatic. After motor power loss the operator must establish the origin with home before height moves. Fixed 400 RPM. Blocks; require state=succeeded before dependent work.',
+    description: 'Move the real lift. action=height sets an absolute integer height in mm (0–750); action=home moves DOWN to the physical limit and establishes zero, and must omit height_mm. Homing is explicit, never automatic. A recorded home remains valid across console restarts in the same host boot unless the motor separately lost power. After motor power loss the operator must establish the origin with home before height moves. For both actions omit speed_rpm to use 900 RPM unless a different speed is requested. Blocks; require state=succeeded before dependent work.',
     parameters: {
       action: { type: 'string', required: true, enum: ['height', 'home'], description: 'height moves to an absolute height; home explicitly moves down to the limit and establishes zero.' },
       height_mm: { type: 'integer', description: 'Required only for action=height, 0–750 mm.' },
+      speed_rpm: { type: 'integer', description: 'Motor RPM magnitude, 1–1000, default 900. Limits position speed for height and sets downward speed for home. No negative values.' },
       timeout_s: { type: 'number', required: true, description: 'Execution timeout, 0.1–600 seconds.' },
     }, output, execute: async (args, exec) => json(await motion.moveLift(args, exec.signal)),
   })))
@@ -143,9 +162,10 @@ export function apply(ctx: Context): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'arms_zero',
-    description: 'Move both real Piper arms to zero joint angles at fixed 10% speed. open_grippers defaults to true and commands maximum opening on each gripper and can release held objects; false leaves gripper targets unchanged. A zeroing command includes opening the grippers by default; do not ask whether to open them. Explicit open_grippers=false preserves their targets. An explicit zeroing command authorizes the motion after operator site observation; do not routinely ask for clearance again. No lift movement or automatic hardware fault reset. Success requires five fresh consecutive readings of all joints within 1 degree. When opening, check gripper_arrival_confirmed separately. An opening error over 10 mm only gives a warning. Report it without retrying or stopping. Do not infer object release from joint arrival. During motion, failure or cancellation requests electronic stop and latches a fault, which can allow the arms to drop. Clearing a software fault does not reset device emergency stop.',
+    description: 'Move both real Piper arms to zero joint angles. Use the default joint speed of 50% without asking unless a different speed is requested. open_grippers defaults to true and commands maximum opening on each gripper and can release held objects; false leaves gripper targets unchanged. A zeroing command includes opening the grippers by default; do not ask whether to open them. Explicit open_grippers=false preserves their targets. An explicit zeroing command authorizes the motion after operator site observation; do not routinely ask for clearance again. No lift movement or automatic hardware fault reset. Success requires five fresh consecutive readings of all joints within 1 degree. When opening, check gripper_arrival_confirmed separately. An opening error over 10 mm only gives a warning. Report it without retrying or stopping. Do not infer object release from joint arrival. During motion, failure or cancellation requests electronic stop and latches a fault, which can allow the arms to drop. Clearing a software fault does not reset device emergency stop.',
     parameters: {
       timeout_s: { type: 'number', required: true, description: 'Whole operation timeout, 0.1–600 seconds; normally 30 seconds.' },
+      speed_percent: { type: 'integer', description: 'Joint speed for both arms as an integer percentage, 1–100. Default 50. Does not change gripper settings.' },
       open_grippers: { type: 'boolean', description: 'Default true: command full opening, which may release held objects. Omit or use true for ordinary zeroing; use false only to preserve current gripper targets. Do not ask for this optional parameter.' },
     }, output, execute: async (args, exec) => json(await manipulation.zeroArms(args, exec.signal)),
   })))

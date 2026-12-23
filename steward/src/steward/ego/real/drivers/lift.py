@@ -44,7 +44,14 @@ class LiftController:
     MIN_HEIGHT = 0
     MAX_HEIGHT = 750
     PULSES_PER_MM = 2000
-    MOTOR_RPM = 400
+    DEFAULT_SPEED_RPM = 900
+    MAX_SPEED_RPM = 1000
+
+    @classmethod
+    def validate_speed(cls, speed_rpm):
+        """Both modes take an unsigned RPM magnitude. Homing sets the direction."""
+        if type(speed_rpm) is not int or not 1 <= speed_rpm <= cls.MAX_SPEED_RPM:
+            raise ValueError(f'speed_rpm 必须为 1–{cls.MAX_SPEED_RPM} 的整数')
 
     def __init__(self, port, motor_id=1, serial_timeout=0.3, cancelled=lambda: False):
         self._external_cancelled = cancelled
@@ -144,6 +151,14 @@ class LiftController:
     def _write(self, register, value):
         self._exchange(struct.pack('>BHH', 6, register, value & 0xFFFF))
 
+    def read_status_once(self):
+        """Read one sample on a dedicated connection and release it without a motor command."""
+        try:
+            return self.status()
+        finally:
+            # close() belongs to motion ownership and writes the halt registers.
+            self._disconnect()
+
     def status(self):
         """读取高度、转速、电流、故障位及限位；不会启动电机。"""
         with self._io_lock:
@@ -172,11 +187,11 @@ class LiftController:
                 raise LiftError('运动已停止')
             callback()
 
-    def _configure(self):
+    def _configure(self, speed_raw):
         self._command(self._halt)
         for register, value in ((0x00, 1), (0x51, 0), (0x1C, 7),
                                 (0x09, 0x0A0A),
-                                (0x1D, round(self.MOTOR_RPM * 8192 / 3000))):
+                                (0x1D, speed_raw)):
             self._command(lambda r=register, v=value: self._write(r, v))
 
     def _wait_stopped(self, deadline, *, height=None, check_cancel=True):
@@ -201,8 +216,10 @@ class LiftController:
             time.sleep(.02)
         raise LiftError('等待停稳反馈超时', feedback=state)
 
-    def _run(self, homing, height, timeout):
+    def _run(self, homing, height, timeout, speed_rpm):
         _positive(timeout, 'timeout')
+        self.validate_speed(speed_rpm)
+        speed_raw = round(speed_rpm * 8192 / 3000)
         if not self._operation_lock.acquire(blocking=False):
             raise LiftError('已有运动正在执行；可调用 stop() 中断')
         try:
@@ -210,7 +227,7 @@ class LiftController:
             deadline = time.monotonic() + timeout
             state = self.status()
             self._check(state)
-            self._configure()
+            self._configure(speed_raw)
             # 先把速度设为零，再切换到速度模式，避免沿用旧速度。
             if homing:
                 self._command(lambda: self._write(0x06, 0))
@@ -236,8 +253,7 @@ class LiftController:
                         direction > 0 and state['up_limit']):
                     raise LiftError('目标尚未到达，但运动方向限位已触发')
                 if homing:
-                    self._command(lambda: self._write(
-                        0x06, round(-self.MOTOR_RPM * 8192 / 3000)))
+                    self._command(lambda: self._write(0x06, -speed_raw))
                 else:
                     data = struct.pack('>BHHBi', 0x10, 0x50, 2, 4,
                                        height * self.PULSES_PER_MM)
@@ -253,15 +269,15 @@ class LiftController:
         finally:
             self._operation_lock.release()
 
-    def reset(self, timeout=60.0):
-        """下行至下限位并清零，返回状态；超时或故障不会将当前位置当作零点。"""
-        return self._run(True, 0, timeout)
+    def reset(self, timeout=60.0, *, speed_rpm=DEFAULT_SPEED_RPM):
+        """按指定转速下行至下限位并清零。超时或故障不会将当前位置当作零点。"""
+        return self._run(True, 0, timeout, speed_rpm)
 
-    def set_height(self, height, timeout=60.0):
-        """运行至指定绝对高度（整数 mm，0–750）；上电后须先完成 reset。"""
+    def set_height(self, height, timeout=60.0, *, speed_rpm=DEFAULT_SPEED_RPM):
+        """以 speed_rpm 为限速运行至绝对高度（整数 mm，0–750）。上电后须先完成 reset。"""
         if type(height) is not int or not self.MIN_HEIGHT <= height <= self.MAX_HEIGHT:
             raise ValueError('height 必须为 0–750 mm 的整数')
-        return self._run(False, height, timeout)
+        return self._run(False, height, timeout, speed_rpm)
 
     def _halt(self):
         # 即使速度写入失败，仍尝试发送急停寄存器。

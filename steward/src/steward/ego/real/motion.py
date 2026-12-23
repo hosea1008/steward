@@ -13,14 +13,15 @@ import threading
 import time
 
 from steward.net import CancellableHandler, HttpError, JsonServer
-from . import monitoring, observation
+from . import composite, monitoring, observation
 from .token_usage import TokenUsage
-from .drivers import arm_position, arm_restore
+from .lift_origin import LiftOrigin
+from .drivers import arm_position, arm_restore, arm_zero
 from .drivers.navigation import (Navigation, NavigationError, LINEAR_SPEED_M_S, ANGULAR_SPEED_RAD_S,
                                  MAX_LINEAR_SPEED_M_S, MAX_ANGULAR_SPEED_RAD_S)
 from .drivers.lift import LiftController, LiftError
+from .drivers.lateral import LateralShift
 from .drivers.manipulation import ArmWorker, WAM_SPEED_PERCENT, resolve as resolve_manipulation
-from .drivers.arm_zero import ZERO_SPEED_PERCENT
 from .drivers.timed_move import TimedMove, TimedMoveError, DEFAULT_SPEED, MAX_SPEED, resolve as resolve_timed_move
 
 
@@ -28,13 +29,15 @@ def validate_arguments(tool, args):
     """Validate model JSON before opening any hardware transport; enforce each tool’s speed policy."""
     if not isinstance(args, dict):
         raise HttpError(400, '工具参数必须为对象')
+    if tool == composite.TOOL:
+        return composite.validate(args)
     if tool == 'move_for_duration':
         return resolve_timed_move(args)
     if tool in ('wam_operate', 'arms_zero', 'control_gripper', 'load_arms_position'):
         return resolve_manipulation(tool, args)
     fields = ({'x', 'y', 'heading_deg', 'map_name', 'timeout_s', 'position_tolerance_m', 'heading_tolerance_deg',
                'linear_speed_m_s', 'angular_speed_rad_s'}
-              if tool == 'navigate_to_pose' else {'action', 'height_mm', 'timeout_s'})
+              if tool == 'navigate_to_pose' else {'action', 'height_mm', 'timeout_s', 'speed_rpm'})
     if tool not in ('navigate_to_pose', 'lift_move') or args.keys() - fields:
         raise HttpError(400, '未知工具或参数')
     def number(key, low, high):
@@ -61,17 +64,28 @@ def validate_arguments(tool, args):
             raise HttpError(400, 'height_mm 必须为 0–750 的整数')
     else:
         raise HttpError(400, 'action 必须为 home 或 height')
+    if tool == 'lift_move':
+        args = {'speed_rpm': LiftController.DEFAULT_SPEED_RPM, **args}
+        try:
+            LiftController.validate_speed(args['speed_rpm'])
+        except ValueError as exc:
+            raise HttpError(400, str(exc)) from exc
     return dict(args)
 
 
 class Motion:
-    """Serialize both actuators and retain uncertain outcomes in visible state."""
+    """Reserve the robot per request and keep uncertain outcomes visible."""
 
-    def __init__(self, config, emit, *, enabled=True, positions_root=None, navigation_factory=Navigation, lift_factory=LiftController, arm_factory=ArmWorker, timed_move_factory=TimedMove):
+    def __init__(self, config, emit, *, enabled=True, positions_root=None, lift_origin_dir=None,
+                 navigation_factory=Navigation, lift_factory=LiftController, arm_factory=ArmWorker,
+                 timed_move_factory=TimedMove, lateral_factory=LateralShift):
         self.config, self.emit, self.enabled = config, emit, enabled
         self.positions_dir = (positions_root or Path(__file__).resolve().parents[4] / 'var' / 'arm-positions') / config['id']
         self.recording = False
+        self.reading_lift = False
+        self.lift_origin = LiftOrigin(config, lift_origin_dir, emit)
         self.navigation_factory, self.lift_factory = navigation_factory, lift_factory
+        self.lateral_factory = lateral_factory
         self.arm_factory = arm_factory
         self.timed_move_factory = timed_move_factory
         self.token = secrets.token_urlsafe(32)
@@ -83,6 +97,7 @@ class Motion:
         self.accepting = False
         self.closed = False
         self.active = None
+        self.composites = {}
         self.last_result = None
         self.fault = None
         self.fault_id = None
@@ -104,6 +119,8 @@ class Motion:
             ('POST', '/clear-fault'): lambda q, b: self._request(b, lambda: self.clear_fault(b.get('arguments'))),
             ('POST', '/navigation-state'): CancellableHandler(lambda q, b, gone: self._request(
                 b, lambda: self.read_navigation_state(b.get('arguments'), gone))),
+            ('POST', '/lift-state'): CancellableHandler(lambda q, b, gone: self._request(
+                b, lambda: self.read_lift_state(b.get('arguments'), gone))),
             ('POST', '/list-arms-positions'): CancellableHandler(lambda q, b, gone: self._request(
                 b, lambda: self.list_arms_positions(b.get('arguments'), gone))),
             ('POST', '/record-arms-position'): CancellableHandler(lambda q, b, gone: self._request(
@@ -125,13 +142,16 @@ class Motion:
                     'limits': {'linear_m_s': LINEAR_SPEED_M_S, 'angular_rad_s': ANGULAR_SPEED_RAD_S,
                                'max_linear_m_s': MAX_LINEAR_SPEED_M_S, 'max_angular_rad_s': MAX_ANGULAR_SPEED_RAD_S,
                                'timed_move_default_speed': DEFAULT_SPEED, 'timed_move_max_speed': MAX_SPEED,
-                               'wam_arm_percent': WAM_SPEED_PERCENT, 'zero_arm_percent': ZERO_SPEED_PERCENT,
+                               'wam_arm_percent': WAM_SPEED_PERCENT, 'zero_arm_percent': arm_zero.DEFAULT_SPEED_PERCENT,
+                               'max_zero_arm_percent': arm_zero.MAX_SPEED_PERCENT,
                                'load_arms_default_percent': arm_restore.DEFAULT_SPEED_PERCENT,
                                'load_arms_max_percent': arm_restore.MAX_SPEED_PERCENT,
-                               'lift_rpm': LiftController.MOTOR_RPM, 'lift_height_mm': [0, 750]},
+                               'lift_rpm': LiftController.DEFAULT_SPEED_RPM,
+                               'max_lift_rpm': LiftController.MAX_SPEED_RPM, 'lift_height_mm': [0, 750]},
                     'monitoring': self.task.status() if self.task else None,
-                    'tools': [*monitoring.TOOLS, 'navigate_to_pose', 'lift_move', 'clear_motion_fault', 'get_navigation_state', 'wam_operate', 'arms_zero', 'control_gripper', 'record_arms_position', 'list_arms_positions', 'load_arms_position', 'move_for_duration'],
-                    'lift_home': 'explicit; encoder origin must be established after each motor power cycle'}
+                    'tools': [*monitoring.TOOLS, composite.TOOL, 'navigate_to_pose', 'lift_move', 'get_lift_state', 'clear_motion_fault', 'get_navigation_state', 'wam_operate', 'arms_zero', 'control_gripper', 'record_arms_position', 'list_arms_positions', 'load_arms_position', 'move_for_duration'],
+                    'lift_origin': self.lift_origin.snapshot(),
+                    'lift_home': 'explicit only; use lift_origin for this boot unless the motor separately lost power'}
 
     def _latch_fault(self, fault, tool=None):
         """Assign a new fault identity under the runtime lock, rejecting stale recovery requests."""
@@ -220,6 +240,45 @@ class Motion:
         self.emit('INFO' if result['state'] == 'succeeded' else 'ERROR', 'navigation', '读取底盘导航状态', result)
         return result
 
+    def _open_lift(self, cancelled):
+        cfg = self.config['lift']
+        return self.lift_factory(cfg['port'], motor_id=cfg['motor_id'],
+                                 serial_timeout=cfg['serial_timeout_s'], cancelled=cancelled)
+
+    def read_lift_state(self, args, peer_gone=lambda: False):
+        """Read live encoder feedback without taking motion ownership or changing the fault latch."""
+        if args != {}:
+            raise HttpError(400, '读取升降柱状态不接受参数')
+        cancelled, done = threading.Event(), threading.Event()
+        with self.lock:
+            if self.closed or self.reading_lift or (self.active or {}).get('tool') in ('lift_move', composite.TOOL):
+                raise HttpError(409, '升降柱串口正在使用或运行时正在关闭')
+            self.reading_lift = True
+            self.readers[cancelled] = done
+
+        def is_cancelled():
+            return cancelled.is_set() or peer_gone()
+
+        try:
+            if is_cancelled():
+                raise InterruptedError('升降柱状态读取已取消')
+            sample = self._open_lift(is_cancelled).read_status_once()
+            if is_cancelled():
+                raise InterruptedError('升降柱状态读取已取消')
+            result = dict(state='succeeded', height_mm=sample['height'], **self.lift_origin.snapshot(),
+                          speed_rpm=sample['speed_rpm'], current_a=sample['current'],
+                          fault_bits=sample['fault_bits'], down_limit=sample['down_limit'],
+                          up_limit=sample['up_limit'], received_at_unix_s=time.time())
+        except Exception as exc:
+            result = {'state': 'failed', 'error': str(exc)}
+        finally:
+            with self.lock:
+                self.reading_lift = False
+                del self.readers[cancelled]
+                done.set()
+        self.emit('INFO' if result['state'] == 'succeeded' else 'ERROR', 'lift', '读取升降柱状态', result)
+        return result
+
     def clear_fault(self, args):
         """Clear one inspected software fault without device IO, replay or cancellation reset.
 
@@ -302,15 +361,15 @@ class Motion:
             self.token = secrets.token_urlsafe(32)
             self.pending_turn = True
 
-    def begin_prepared(self):
+    def begin_prepared(self, composites=None):
         """A stop arriving during profile setup must also revoke the pending turn."""
         with self.lock:
             if not self.pending_turn:
                 raise HttpError(409, '任务启动已取消')
             self.pending_turn = False
-            self.begin()
+            self.begin(composites)
 
-    def begin(self):
+    def begin(self, composites=None):
         """Admit one harness turn after the previous turn's requests have settled."""
         with self.lock:
             if self.closed or not self.done.is_set():
@@ -318,6 +377,7 @@ class Motion:
             if self.task:
                 raise HttpError(409, '上一个任务尚未结束')
             self.task = monitoring.Task(self.config, self.frames, self.poses, monitor_tokens=self.monitor_tokens)
+            self.composites = composites or {}
             self.accepting = True
             self.operator_stop.clear()
             self.cancel.clear()
@@ -360,6 +420,11 @@ class Motion:
         target = None
         if tool == 'load_arms_position':
             target = arm_restore.load(self.config, self.positions_dir, args['name'], args['follow_gripper'])
+        elif tool == composite.TOOL:
+            target = composite.prepare(
+                self.composites, args, lambda name, follow: arm_restore.load(
+                    self.config, self.positions_dir, name, follow),
+                self.config['navigation']['map'], validate_arguments)
         self._reserve(tool, args)
         return self._drive(tool, args, target, peer_gone)
 
@@ -369,21 +434,60 @@ class Motion:
                 raise HttpError(409, '当前连接不接受运动命令')
             if self.recording:
                 raise HttpError(409, '双臂姿态录制期间不能运动')
+            if tool in ('lift_move', composite.TOOL) and self.reading_lift:
+                raise HttpError(409, '升降柱状态读取期间不能执行升降')
             if self.fault or not self.done.is_set() or self.cancel.is_set():
                 raise HttpError(409, '已有动作、已取消或存在未排除故障；请检查状态')
             self.done.clear()
             self.active = {'tool': tool, 'arguments': args}
 
     def _drive(self, tool, args, target, peer_gone, task=None):
-        driver = None
         result = None
         cancelled = lambda: self.cancel.is_set() or peer_gone()
+        try:
+            homing = tool == 'lift_move' and args['action'] == 'home'
+            if homing:
+                if cancelled():
+                    raise InterruptedError('归零已取消，未启动升降柱')
+                self.lift_origin.invalidate()
+            if tool == composite.TOOL:
+                result = composite.run(args['name'], target, self._run_driver, cancelled, self.operator_stop,
+                                       ranger=self.config['model'] == 'agilex-cobot-magic')
+            else:
+                result = self._run_driver(tool, args, target, cancelled, self.operator_stop, task)
+            if homing and result['state'] == 'succeeded' and not cancelled():
+                warning = self.lift_origin.record_success(time.time())
+                if warning:
+                    result['warning'] = warning
+            if tool == 'lift_move':
+                result.update(self.lift_origin.snapshot())
+        except Exception as exc:
+            result = {'state': 'failed', 'error': str(exc), 'physical_result': 'unknown'}
+        finally:
+            with self.lock:
+                if task:
+                    task.ended(result or {'state': 'failed', 'physical_result': 'unknown'})
+                self.last_result = result
+                if result is None or result['state'] != 'succeeded':
+                    self._latch_fault(result or {'error': '执行线程异常结束', 'physical_result': 'unknown'}, tool)
+                self.active = None
+                self.done.set()
+        self.emit('INFO' if result['state'] == 'succeeded' else 'ERROR', 'motion', '执行结果 ' + tool, result)
+        return result
+
+    def _run_driver(self, tool, args, target, cancelled, operator_stop, task=None, *, on_failure=lambda: None):
+        """Close this driver only. The caller releases motion ownership after all drivers settle."""
+        driver = None
+        result = None
         try:
             if cancelled():
                 raise InterruptedError('调用已取消')
             self.emit('INFO', 'motion', '开始执行 ' + ('wam_start' if task else tool), args)
-            if tool == 'navigate_to_pose':
-                driver = self.navigation_factory(self.config['navigation'], cancelled)
+            if tool == 'get_navigation_state':
+                result = self.read_navigation_state(args, cancelled)
+            elif tool in ('navigate_to_pose', 'lateral_shift'):
+                factory = self.lateral_factory if tool == 'lateral_shift' else self.navigation_factory
+                driver = factory(self.config['navigation'], cancelled)
                 result = driver.navigate(args)
             elif tool == 'move_for_duration':
                 driver = self.timed_move_factory(self.config['navigation'], cancelled)
@@ -393,15 +497,20 @@ class Motion:
                 options = dict(finish=task.finish, progress=task.progress) if task else {}
                 if target is not None:
                     options['target'] = target
-                result = driver.execute(tool, args, operator_stop=self.operator_stop, **options)
+                result = driver.execute(tool, args, operator_stop=operator_stop, **options)
+            elif tool == 'lift_move':
+                driver = self._open_lift(cancelled)
+                options = dict(timeout=args['timeout_s'], speed_rpm=args['speed_rpm'])
+                state = (driver.reset(**options) if args['action'] == 'home'
+                         else driver.set_height(args['height_mm'], **options))
+                result = {'state': 'succeeded', 'action': args['action'],
+                          'requested_speed_rpm': args['speed_rpm'], 'feedback': state}
             else:
-                cfg = self.config['lift']
-                driver = self.lift_factory(cfg['port'], motor_id=cfg['motor_id'],
-                                           serial_timeout=cfg['serial_timeout_s'], cancelled=cancelled)
-                state = (driver.reset(timeout=args['timeout_s']) if args['action'] == 'home'
-                         else driver.set_height(args['height_mm'], timeout=args['timeout_s']))
-                result = {'state': 'succeeded', 'action': args['action'], 'feedback': state}
+                raise ValueError('未知运动设备')
+            if result['state'] != 'succeeded':
+                on_failure()
         except Exception as exc:
+            on_failure()
             result = {'state': 'failed', 'error': str(exc), 'physical_result': 'unknown'}
             if isinstance(exc, (LiftError, NavigationError, TimedMoveError)) and exc.feedback is not None:
                 result['feedback'] = exc.feedback
@@ -423,15 +532,6 @@ class Motion:
                 except Exception as close_error:
                     result = {'state': 'failed', 'physical_result': 'unknown',
                               'error': '设备关闭失败: ' + str(close_error), 'operation_result': result}
-            with self.lock:
-                if task:
-                    task.ended(result or {'state': 'failed', 'physical_result': 'unknown'})
-                self.last_result = result
-                if result is None or result['state'] != 'succeeded':
-                    self._latch_fault(result or {'error': '执行线程异常结束', 'physical_result': 'unknown'}, tool)
-                self.active = None
-                self.done.set()
-        self.emit('INFO' if result['state'] == 'succeeded' else 'ERROR', 'motion', '执行结果 ' + tool, result)
         return result
 
     def stop(self, *, operator=False):

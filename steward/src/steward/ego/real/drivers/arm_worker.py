@@ -144,7 +144,8 @@ def run(request):
                 if request['tool'] == 'load_arms_position':
                     result = restore(arms, devices, request['target'], args, check, commanded=commanded)
                 else:
-                    result = go_zero(arms, args['open_grippers'], check, feedback, commanded=commanded)
+                    result = go_zero(arms, args['open_grippers'], check, feedback,
+                                     speed_percent=args['speed_percent'], commanded=commanded)
             else:
                 from .wam import adapter
                 check()

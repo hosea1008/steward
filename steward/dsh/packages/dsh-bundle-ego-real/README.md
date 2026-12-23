@@ -6,6 +6,37 @@
 
 [manhattan-navigation](skills/manhattan-navigation/SKILL.md) 分解 X 后 Y 的途经点导航，规则对应参考导航客户端 `navigate_to_manhattan` 的 hard 模式：拐点为目标 X、起点 Y，拐点朝向为下一段 Y 的方向，任一轴重合时直接发送最终位姿。没有工厂封装的固定中心点、安全区后退或目标收缩重试，也不依赖参考代码安装路径。现有工具只保证目标位姿验收，实际绕障轨迹仍由 NAVIS 规划。具体步骤、默认超时和容差只在 skill 正文维护。
 
+## 添加组合技能
+
+[composite-skills](skills/composite-skills/SKILL.md) 是多个流程共用的普通 Harness 技能。每个流程使用独立的二级标题。需要 Agent 中途观察或判断时，用有序列表写明调用和交回 Agent 的位置。也可以在一个任务中穿插普通工具和自动执行段。
+
+在 [composite-skills/SKILL.md](skills/composite-skills/SKILL.md) 中用独立的 `steward-composite` 代码块声明自动流程。标题和正文说明何时选它。网页保存会校验并写入硬盘，下一轮任务即可按名称调用 `run_composite_skill`，无需修改代码或重启。保存不会运行任何动作。直接编辑磁盘文件后需重新连接配置。
+
+````markdown
+## 小物体下放示例
+
+```steward-composite
+name: example_place_small
+steps:
+  - parallel:
+      - lift_move: {action: height, height_mm: 150, timeout_s: 60}
+      - load_arms_position: {name: 右臂下放小物体姿态, follow_gripper: false}
+  - control_gripper: {side: right, action: open}
+  - arms_zero: {timeout_s: 30, open_grippers: false}
+```
+````
+
+- 每个代码块只写一个 YAML 对象，标记顶格独占一行。`name` 以小写英文字母开头，最长 64 位，可含小写字母、数字、下划线和连字符，全文件唯一。避免 YAML 保留字，必要时给名称加引号。
+- `steps` 是非空列表，每项是一条工具调用或一组 `parallel`。各项按顺序执行。固定姿态流程的并行组必须恰好包含一次 `lift_move` 和一次 `load_arms_position`，两项全部成功后才继续。
+- 固定姿态流程支持示例中的四个工具，参数与[单独调用](../../../src/steward/ego/real/console/README.md)一致。升降只允许设高 150–750 mm。双臂归零默认打开双爪，需要保持夹爪目标时写明 `open_grippers: false`。动作参数必须是固定值，不支持变量、嵌套组合或脚本。
+- 运行前检查全部姿态记录，失败或停止后不执行剩余步骤。开爪成功仅表示命令已下发。校验不判断路径净空。需要 Agent 介入时，把流程拆成多个独立代码块，在普通技能文字中说明何时观察及如何选择下一段。
+
+### 快速移动到指定位置
+
+[移动到目标位置](skills/composite-skills/SKILL.md#移动到目标位置) 是带目标参数的组合。第一步只能用 `move_for_duration` 后退一次，第二步必须用 `parallel` 同时声明 `manhattan_navigation` 和 `lift_move`。四个参数分别使用 `$x`、`$y`、`$heading_deg`、`$height_mm` 占位。运行时只接受这四个目标字段，地图取当前配置，`speed: max` 取坐标导航的平移与旋转上限。每段超时和两项容差由声明指定。升降仅发起一次。
+
+`manhattan_navigation` 是组合内的路径声明，由运行时按 [manhattan-navigation](skills/manhattan-navigation/SKILL.md) 的规则调用底盘驱动。修改途经点规则时同步更新 `composite.py`、这两份技能和 `tests/test_real_composite_navigation.py`。
+
 ## 添加真机 skill
 
 1. 在 `skills/` 下新增一个目录及 `SKILL.md`，目录名与 YAML frontmatter 的 `name` 一致，使用最多 64 字符的小写字母、数字和连字符；`description` 写清适用任务，正文不能为空。这里的规程供模型调用，不设置 `disable-model-invocation: true`。
@@ -31,6 +62,6 @@ STEWARD_TEST_REAL_SKILL=1 STEWARD_PYTHON=python3 node --test steward/dsh/test/eg
 
 评估覆盖正负 Y 方向、同 X、同位置但需朝向调整、首段失败、定位无效和仅规划任务。通过这些检查不等于已经完成真机路径验收。
 
-[factory-wam-operation](skills/factory-wam-operation/SKILL.md) 保存现场启用的三项 VeOmni 右臂抓取预设（大塑料袋边缘、小塑料袋边缘和胶带），每项默认上限 32 个 chunk，支持监控提前结束。更新预设时按任务逐字核对 prompt，区分大、小塑料袋。抓取后按当前 task context 指定的下放姿态、入框条件和收尾步骤执行。该目录同样由 Harness 摘要发现、`skill` 正文加载和控制台展示共用，无需另建注册表。
+[factory-wam-operation](skills/factory-wam-operation/SKILL.md) 保存现场启用的三项 VeOmni 右臂抓取预设（大塑料袋边缘、小塑料袋边缘和胶带），每项默认上限 32 个 chunk，支持监控提前结束。更新预设时按任务逐字核对 prompt，区分大、小塑料袋。抓取后按组合技能放料，按当前 Task Context 收尾。该目录同样由 Harness 摘要发现、`skill` 正文加载和控制台展示共用，无需另建注册表。
 
 控制台支持直接编辑并保存已有 skill 的完整文件。`SkillCatalog.save` 校验正文和 frontmatter、比较编辑基线与磁盘内容，并原子替换源文件；`RealChat.save_skill` 在任务锁内拒绝忙碌时修改。成功后下一轮重建原生技能目录快照，并在正常会话日志中写入技能版本更新提示，要求模型重新加载。文件名和 frontmatter 的 `name` 不允许通过网页重命名。新增文件或外部修改仍需重新连接配置；网页冲突和保存错误保留草稿供核对。

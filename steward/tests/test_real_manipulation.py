@@ -36,8 +36,17 @@ def test_invalid_wam_arguments_rejected(args):
 
 
 def test_zero_opens_grippers_by_default_and_preserves_explicit_false():
-    assert resolve('arms_zero', {'timeout_s': 30}) == dict(timeout_s=30, open_grippers=True)
-    assert resolve('arms_zero', ZERO) == ZERO
+    assert resolve('arms_zero', {'timeout_s': 30}) == dict(timeout_s=30, open_grippers=True, speed_percent=50)
+    assert resolve('arms_zero', dict(ZERO, speed_percent=100)) == dict(ZERO, speed_percent=100)
+    assert resolve('arms_zero', ZERO) == dict(ZERO, speed_percent=50)
+
+
+@pytest.mark.parametrize('speed', [None, False, True, 0, -1, 101, 20.5, '50'])
+def test_zero_rejects_invalid_speed_before_opening_devices(speed):
+    with pytest.raises(HttpError, match='speed_percent'):
+        resolve('arms_zero', dict(ZERO, speed_percent=speed))
+    with pytest.raises(ValueError, match='speed_percent'):
+        arm_zero.go_zero([], False, lambda: pytest.fail('device preflight'), speed_percent=speed)
 
 
 @pytest.mark.parametrize('value', [None, 0, 1, 'true', 'false'])
@@ -137,7 +146,8 @@ def test_stale_zero_feedback_is_not_arrival():
     assert arm_zero.joint_sample(arm) is None
 
 
-def test_zero_without_opening_preserves_gripper_targets():
+@pytest.mark.parametrize('speed', [None, 1, 35, 100])
+def test_zero_without_opening_preserves_gripper_targets(speed):
     calls = []
     class Arm:
         GetArmStatus = healthy_status
@@ -148,10 +158,13 @@ def test_zero_without_opening_preserves_gripper_targets():
         def ModeCtrl(self, *args): calls.append(('mode', args))
         def JointCtrl(self, *args): calls.append(('joint', args))
         def GripperCtrl(self, *args): pytest.fail('gripper must not be commanded')
-    result = arm_zero.go_zero([('left', Arm()), ('right', Arm())], False, lambda: None)
+    options = {} if speed is None else {'speed_percent': speed}
+    result = arm_zero.go_zero([('left', Arm()), ('right', Arm())], False, lambda: None, **options)
     assert result['arrival_confirmed'] and result['gripper_targets_um'] == {}
     assert len([c for c in calls if c[0]=='joint']) == 10
-    assert [c[1][2] for c in calls if c[0]=='mode'] == [10,10]
+    expected = 50 if speed is None else speed
+    assert [c[1][2] for c in calls if c[0]=='mode'] == [expected, expected]
+    assert result['speed_percent'] == expected
 
 
 def test_worker_failure_stops_partial_connection(monkeypatch, tmp_path):
@@ -179,8 +192,8 @@ def test_factory_skill_policy_and_budgets():
         ]
         assert '线缆' not in body and '线缆' not in catalog.detail('factory-wam-operation')['description']
         assert '没有归还预设' in body and 'wam_finish' in body
-        assert 'follow_gripper=false' in body and 'control_gripper' in body
-        assert '本体采集框' in body and '任务上下文指定的收尾步骤' in body
+        assert 'composite-skills' in body and '不在动作之间插入看图' in body
+        assert '本体采集框' in body and '不重复归零，不移动升降柱' in body
         assert 'task_success=unknown' in body and '不自动调用 `arms_zero`' in body
     finally: catalog.close()
 
@@ -197,7 +210,7 @@ class C_PiperInterface_V2:
         return SimpleNamespace(time_stamp=time.time(), arm_status=SimpleNamespace(arm_status=0, err_code=0))
     def DisconnectPort(self): pass
     def EnablePiper(self): return True
-    def ModeCtrl(self, *args): pass
+    def ModeCtrl(self, *args): assert args == (1, 1, 37, 0)
     def JointCtrl(self, *args): pass
     def GetArmJointMsgs(self):
         return SimpleNamespace(time_stamp=time.time(), Hz=50,
@@ -205,10 +218,12 @@ class C_PiperInterface_V2:
 ''')
     cfg=config(); cfg['wam'].update(python=sys.executable, python_paths=[str(sdk)],
                                     log_dir=str(tmp_path/'logs'), environment={})
-    result=ArmWorker(cfg, lambda:False).execute('arms_zero', ZERO)
+    args = dict(ZERO, speed_percent=37)
+    result=ArmWorker(cfg, lambda:False).execute('arms_zero', args)
     assert result['state']=='succeeded', result
     assert result['arrival_confirmed'] and result['open_grippers'] is False
-    assert json.loads((Path(result['log_dir'])/'request.json').read_text())['arguments']==ZERO
+    assert result['speed_percent'] == 37
+    assert json.loads((Path(result['log_dir'])/'request.json').read_text())['arguments']==args
 
 
 def test_zhongzm_defaults_preserve_task_inputs_and_fixed_speed():

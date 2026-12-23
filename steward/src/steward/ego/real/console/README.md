@@ -12,7 +12,9 @@
 
 输入框上方的“会话 Token”按主 Agent、监控 Agent 和合计分别显示输入、输出和总量。每次模型返回用量后随页面轮询刷新，同一会话跨任务累计，新会话清零。主 Agent 按 DSH 会话日志中的模型请求计数，输入含缓存命中，输出已含推理。监控 Agent 统计后台视觉模型和 `analyze_scene` 的独立请求。事件监控本身不调用模型，随工具返回给主 Agent 的画面计入主 Agent 后续请求。未收到用量时显示“—”或以“≥”标出已知用量，不估算缺失部分。统计数据仅供控制台展示，不写入模型上下文。
 
-“Agent 回复”按时间展示助手原话。网页服务只读当前真机会话中 DeepSeek 已输出的 `reasoning`，用 11px 的 Thinking 区块展示在对应工具调用或回复前。超过三行时默认预览前三行，可展开全文。并行工具只显示一次。会话没有记录的内容或无法匹配的内容不展示。显示设置不改变模型请求和上下文。
+操作员对话顶部的“思考”下拉框控制主 Agent 的 DeepSeek Flash 推理档位，可选关闭、低、高、最高。加载真机配置时默认选低（`low`）。空闲时切换，下一轮生效，刷新页面或新建会话保留当前连接的选择。主 Agent 自己看图时也使用该档位。独立 DeepSeek 视觉分析请求始终关闭思考。
+
+“Agent 回复”按时间展示助手原话。网页服务只读当前真机会话中 DeepSeek 已输出的 `reasoning`，用 11px 的 Thinking 区块展示在对应工具调用或回复前。超过三行时默认预览前三行，可展开全文。并行工具只显示一次。会话没有记录的内容或无法匹配的内容不展示。
 
 “工具用途”由网页根据工具名和调用参数生成。工具卡片保留调用时间、工具名、状态和结果摘要，按需预览观察目标、监控目标、清障原因或 WAM 指令。`monitor_wait` 等简短调用用 10px 字体紧凑显示，长结果和错误可换行。展开“调用参数”和“返回详情”可查看完整内容。工具调用正常返回但动作结果为 `failed` 时仍显示失败。输入框上方的故障提示显示原因和未确认的物理结果，原始数据收在“故障详情”中。轮询更新保留展开状态。
 
@@ -50,26 +52,36 @@ PYTHONPATH=steward/src steward/.venv/bin/python -m steward.ego.real.console --ke
 | 工具 | 参数 | 行为 |
 | --- | --- | --- |
 | `get_navigation_state` | `timeout_s`（必填，0.1–30 秒） | 只读获取底盘地图位置、朝向、定位有效性、两层导航状态、当前任务及进度 |
-| `navigate_to_pose` | `x`、`y`（地图米制坐标），`heading_deg`（相对地图 +X 的角度，−180 至 180），`map_name`，`timeout_s`，`position_tolerance_m`，`heading_tolerance_deg` | 单个地图目标位姿，开启避障；可选 `linear_speed_m_s`（0.1–0.5 m/s）和 `angular_speed_rad_s`（0.1–0.4 rad/s），均默认 0.2；不含物料坐标或固定路线 |
+| `navigate_to_pose` | `x`、`y`（地图米制坐标），`heading_deg`（相对地图 +X 的角度，−180 至 180），`map_name`，`timeout_s`，`position_tolerance_m`，`heading_tolerance_deg` | 单个地图目标位姿，开启避障；可选 `linear_speed_m_s`（0.1–0.5 m/s）和 `angular_speed_rad_s`（0.1–0.8 rad/s），均默认 0.2；不含物料坐标或固定路线 |
 | `move_for_duration` | `direction`、`duration_s`；可选 `speed` | 底盘按自身坐标系定时移动；默认速度 0.2，上限 0.5，到时发送零速度 |
-| `lift_move` | `action: "height"`、`height_mm`（整数 0–750）、`timeout_s`；或者 `action: "home"`、`timeout_s` | 固定 400 RPM；height 是绝对高度；home 真实向下运行至限位并归零，不能带 height_mm；不会自动 home |
+| `get_lift_state` | 无参数 | 只读查询升降柱编码器高度（mm）、转速、电流、上下限位和故障位 |
+| `lift_move` | `action: "height"`、`height_mm`（整数 0–750）、`timeout_s`；或者 `action: "home"`、`timeout_s`。两种动作均可选 `speed_rpm`（整数 1–1000，默认 900） | height 是绝对高度；home 真实向下运行至限位并归零，不能带 height_mm；不会自动 home |
 | `wam_operate` | `prompt`、`max_chunks`、`timeout_s`，其他通用参数可选 | 执行 WAM 双臂动作，不自动归零；详见下方部署说明 |
 | `control_gripper` | `side` 为 `left`、`right` 或 `both`，`action` 为 `open` 或 `close`，均必填 | 单独开闭选中的夹爪，不移动关节，不等待开合到位 |
 | `record_arms_position` | `name`、`comment`（均必填） | 仅采集并保存一组双臂姿态，同名报错，不覆盖 |
 | `list_arms_positions` | 无 | 查询当前真机已保存的姿态及录制参数，不连接设备 |
+| `run_composite_skill` | `name` 为当前 [组合技能声明](../../../../../dsh/packages/dsh-bundle-ego-real/README.md#添加组合技能) 中的名称，移动组合另需 `x`、`y`、`heading_deg`、`height_mm` | 自动执行整段动作，返回各步执行结果 |
 | `load_arms_position` | `name` 必填，`speed_percent` 和 `follow_gripper` 可选 | 双臂从实测位置同步插值到已录姿态，默认保持夹爪目标不变，速度默认 80，接受 1–100 的整数 |
-| `arms_zero` | `timeout_s`、`open_grippers` | 双臂关节归零；`open_grippers` 可省略，默认 true 张开夹爪，不重复询问；false 保留夹爪目标 |
+| `arms_zero` | `timeout_s`、`open_grippers`、`speed_percent` | 双臂关节归零，速度可选整数 1–100，默认 50%；`open_grippers` 可省略，默认 true 张开夹爪，不重复询问；false 保留夹爪目标 |
 | `clear_motion_fault` | `fault_id`、`operator_confirmed_stopped: true`、`reason` | 现场检查后清除当前软件故障锁定；不发送设备指令，不归零、不重试 |
-| `ego_state` | 无 | 读取配置、限速、当前动作及最近结果的缓存；不测量实时位姿或升降零点 |
+| `ego_state` | 无 | 读取配置、限速、当前动作、最近结果及本次开机的升降归零记录，不测量实时位姿 |
 | `body_stop` | 无 | 取消本轮动作、等待停止反馈，本轮不再接受运动 |
 
-坐标导航、升降、WAM 和双臂归零的 `timeout_s` 必填，范围 0.1–600 秒；导航该期限从目标发送后计时，连接与配置另有短期限。导航位置容差为 0.001–1 米，朝向容差为 0.1–30 度。地图必须已加载且定位有效，不会自动切换地图或接管其他客户端正在执行的任务。应保证同一底盘只有一个运动控制端。升降编码器零点在电机上电后需要显式 home 建立；驱动不能检测所有断电事件，零点不确定时必须先由操作员确认归零。
+坐标导航、升降、WAM 和双臂归零的 `timeout_s` 必填，范围 0.1–600 秒；导航该期限从目标发送后计时，连接与配置另有短期限。导航位置容差为 0.001–1 米，朝向容差为 0.1–30 度。地图必须已加载且定位有效，不会自动切换地图或接管其他客户端正在执行的任务。应保证同一底盘只有一个运动控制端。升降柱只在操作员明确要求时执行下行归零。主机和升降柱通常同时上电，单独断电后不能沿用旧的零点记录。
 
 Agent 必须检查返回的 `state === "succeeded"` 后再执行后续动作。导航完成依据新任务的执行／终态和实测目标误差；失败、定位丢失、暂停、超时都不能作为成功。停止反馈分别报告控制器取消确认、寄存器写入确认和可获得的停止测量；导航取消确认不等于物理停稳。任何执行失败会保留故障并拒绝继续运动，需操作员确认停稳并检查现场后明确清除软件故障。未知结果不得自动重发。
 
 NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_management/global_status` 的底层导航状态，持续订阅以接收状态变化。列表任务反馈中的 `taskName: list_task` 是类型标记，具体任务身份使用 `btName`；两层都完成后仍须核对实测位姿。停止使用 NAVIS Board“结束任务”同款 `/agx_smach_operate` 服务（`operate=4`），等待服务成功和调度器终止状态；仅发布底层 `navi_task/cancel` 会留下仍占用调度器的列表任务。控制器确认不等于物理停稳确认。导航错误的 `feedback` 保留任务名、两类状态及 HTTP 拒绝的状态码和消息，不保留认证数据；`clear_motion_fault` 仍只清除 Steward 软件锁，不代替设备结束任务。
 
 恢复时可发送：“我已确认设备停稳并检查现场，请清除软件故障，不要移动。”Agent 先读取 `ego_state.fault_id`，再调用 `clear_motion_fault`；`reason` 为 1–1000 字符的现场检查说明，确认必须来自操作员，不能由模型推断。运行时拒绝仍在执行、已关闭或编号已变化的故障清除请求。清除后保留 `last_result`，并在 `last_fault_clear` 记录原故障、原因和时间；没有故障时返回 `cleared: false`。这不会清除电机硬件告警、重新建立升降零点、打开运动权限或补发原任务。若本轮已调用 `body_stop`，清除故障后本轮仍不能运动，应等待下一条操作员指令；`--no-actuation` 也不会因此解除。
+
+`get_lift_state` 通过 `ctx.ego.motion.readLiftState` 单次读取升降柱串口，查询结束只释放连接。它与 `lift_move`、`run_composite_skill` 互斥，禁用运动或存在软件故障时仍可查询。`state=succeeded` 表示读取成功，电机故障看 `fault_bits`。`height_mm` 是编码器高度，查询不会触发归零。
+
+`get_lift_state.origin` 和 `ego_state.lift_origin.origin` 共用本次主机开机的归零记录。`homed_this_boot` 表示升降柱在本次开机后已成功归零，`homed_at_unix_s` 给出完成时间。控制台在 `--dsh-home` 下的 `lift-origin/<配置 ID>.json` 保存 Linux boot ID、机器人配置、串口、电机地址和成功时间。重新连接时仅恢复同一启动周期和设备的记录。记录缺失、失效或不可读取时返回 `unverified`，它不代表电机故障。主机无法据此识别单独给电机重新上电的情况。
+
+显式归零开始前撤销旧记录，驱动成功完成且关闭后才保存新记录。归零失败或中断后不沿用旧记录。设高、读取高度、双臂归零和清除软件故障均不建立升降柱零点。保存失败会保留当前连接的成功状态并报告警告，重新连接后需核实。
+
+`lift_move` 的 `speed_rpm` 取正整数，设高度时限制位置模式转速，下行归零时设置下行转速的大小。每次调用单独指定，省略时使用默认值。1000 RPM 是按 NAVIS 恒速接口范围选定的 Steward 软件上限，现场原控制器配置为 400 RPM，当前负载下的机械额定上限尚未核实。成功结果中的 `requested_speed_rpm` 是设定值，`feedback.speed_rpm` 是停稳时的实测转速。
 
 升降到达目标附近后先发送停止，在本次动作期限内等待连续两次零转速反馈，再核验实测高度误差小于 2 mm；等待期间不再发送目标位置。显式停止默认最多等待 2 秒停稳反馈，通信读取另受串口超时约束。停稳超时或高度不符仍报告失败，并在 `feedback` 中保留可取得的最后实测状态；停止确认与到位成功分别报告。
 
@@ -113,7 +125,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 [默认配置](configs/agilex-cobot-magic.json) 保存相机 topic、流与快照地址、机械臂 CAN 名、导航 HTTP/WebSocket 地址及地图、升降串口地址和电机 ID。`--config-dir` 指定自定义 JSON 目录，服务启动时校验所有配置；切换配置需先断开。增加型号需实现并注册启动适配器和对应运动驱动，不能只更换配置中的型号名称。
 
-[chat.py](chat.py) 复用 `world.chat.HarnessChat`，只注册真机 robot 会话，使用独立 home 中的 `ego-real` profile 并叠加原生 motion 工具插件。原有工位 WAM profile 保持独立。工具由 [motion.ts](../../../../../dsh/packages/dsh-tool-ego-real/src/motion.ts) 注册；[motion.py](../motion.py) 在本机私有 HTTP 服务中校验参数、串行执行并处理取消；[drivers](../drivers) 保存已抽取的协议实现。UI 不直接发送设备协议。
+[chat.py](chat.py) 复用 `world.chat.HarnessChat`，只注册真机 robot 会话，使用独立 home 中的 `ego-real` profile 并叠加原生 motion 工具插件。原有工位 WAM profile 保持独立。工具由 [motion.ts](../../../../../dsh/packages/dsh-tool-ego-real/src/motion.ts) 注册；[motion.py](../motion.py) 在本机私有 HTTP 服务中校验参数、控制运动互斥并处理取消；[drivers](../drivers) 保存已抽取的协议实现。UI 不直接发送设备协议。
 
 相机从 `snapshot_url` 按 `refresh_fps` 采样 JPEG，结合 `camera_status_url` 中 `topics[status_key]` 判断画面是否有效。上游离线或超时显示遮罩，不显示假实时图。`stream_url` 保留原始合并 MJPEG 入口。日志和网页展示缓存有界；DSH 会话记录保存在所选 home，后续消息延续同一会话，断开配置后建立新会话。
 
@@ -144,6 +156,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 | 当前工具 | 人工停止处理 |
 | --- | --- |
 | `wam_start`、`wam_operate` | 向本次 worker 写入独立停止标记，在动作发送前检查，阻塞时用 SIGINT 中断。停止后续动作并断开本次推理连接，不等 chunk 结束，不主动失能、归零或开爪。已发送的单步目标仍可能执行。 |
+| `run_composite_skill` | 中断进行中的各设备动作并取消剩余步骤。已经发出的开爪指令无法撤回。停止后检查 `steps` 中各设备反馈。 |
 | `load_arms_position`、`arms_zero` | 中断插值或归零。对已经下发过关节目标的手臂，读取新的双臂 CAN 反馈，用实测关节角覆盖原目标，连续检查 5 次反馈，容差 1°。不改变夹爪目标。反馈缺失、保持失败或无法确认时，机械臂可能继续运动。 |
 | `control_gripper` | 阻止尚未下发的开合动作。已经发出的单次指令无法撤回。 |
 | `navigate_to_pose` | 若已下发任务，调用 NAVIS 的 `/agx_smach_operate` 结束本次导航，等待调度器确认。 |
@@ -200,7 +213,7 @@ Python 测试使用模拟驱动，DSH 录制测试使用独立 HTTP 模型与设
 
 ## VeOmni WAM 与双臂归零部署
 
-`wam_operate` 必填 `prompt`、`max_chunks`（1–1000）和 `timeout_s`（0.1–600 秒）。工具还暴露关节控制模式、控制周期、模型频率校验、预期 execute_steps、平滑参数、夹爪比例和预测视频开关；定义及范围见模型工具描述。当前适配器支持 `movej` / `movejs`，机械臂速度固定 25%。zhongzm 客户端默认控制周期 `action_dt=0.05` 秒，关节平滑速度上限 `v_max=2` rad/s，`model_fps=30` 用于校验模型频率。控制台不开放 CPV 或 EEF 模式。`arms_zero` 必填 `timeout_s`，`open_grippers` 可选、默认 true，固定 10% 速度；true 向双夹爪发送最大开度目标，可能释放持物，false 不改变夹爪目标。
+`wam_operate` 必填 `prompt`、`max_chunks`（1–1000）和 `timeout_s`（0.1–600 秒）。工具还暴露关节控制模式、控制周期、模型频率校验、预期 execute_steps、平滑参数、夹爪比例和预测视频开关；定义及范围见模型工具描述。当前适配器支持 `movej` / `movejs`，机械臂速度固定 25%。zhongzm 客户端默认控制周期 `action_dt=0.05` 秒，关节平滑速度上限 `v_max=2` rad/s，`model_fps=30` 用于校验模型频率。控制台不开放 CPV 或 EEF 模式。`arms_zero` 必填 `timeout_s`，`speed_percent` 同时设置左右臂关节速度，独立于姿态加载速度和夹爪动作。每次调用省略速度时恢复默认值。`open_grippers` 可选，默认 true 会向双夹爪发送最大开度目标，可能释放持物，false 不改变夹爪目标。
 
 归零前若检测到硬件急停，工具拒绝执行。归零要求连续 5 次新反馈中全部 12 个关节距零位不超过 1°。打开夹爪时仍需有效开度反馈，左右夹爪各允许 10 毫米误差。超过时返回 `gripper_arrival_confirmed=false` 和提示，不因开度偏差等待、重试或急停。关节到位不能证明持物已释放。执行中超时或非人工取消会请求双臂电子急停，机械臂可能下落。人工点击“停止任务”时请求保持实测关节角。清除软件故障不会解除硬件急停。归零过程中如已采到反馈，失败结果中的 `last_feedback` 保存最近一次关节角度、夹爪开度和误差。
 
@@ -214,7 +227,7 @@ Python 测试使用模拟驱动，DSH 录制测试使用独立 HTTP 模型与设
 
 ## 按方向、速度、时间移动底盘
 
-`move_for_duration` 支持 `forward`（前进）、`backward`（后退）、`turn_left`（左转）、`turn_right`（右转）、`shift_left` / `shift_right`（左右横移，需底盘硬件支持）。方向相对底盘自身，不是地图坐标轴。`speed` 为正数，省略时使用 **0.2**，硬上限 **0.5**；平移单位 m/s，转向单位 rad/s，超过上限直接拒绝。`duration_s` 范围 0.1–60 秒，从心跳握手成功后开始计时。例：`{"direction":"backward","speed":0.2,"duration_s":2}`；省略 speed 仍使用 0.2。坐标导航 `navigate_to_pose` 使用独立的速度参数：默认平移 0.2 m/s、旋转 0.2 rad/s，硬上限分别为 0.5 m/s、0.4 rad/s。
+`move_for_duration` 支持 `forward`（前进）、`backward`（后退）、`turn_left`（左转）、`turn_right`（右转）、`shift_left` / `shift_right`（左右横移，需底盘硬件支持）。方向相对底盘自身，不是地图坐标轴。`speed` 为正数，省略时使用 **0.2**，硬上限 **0.5**；平移单位 m/s，转向单位 rad/s，超过上限直接拒绝。`duration_s` 范围 0.1–60 秒，从心跳握手成功后开始计时。例：`{"direction":"backward","speed":0.2,"duration_s":2}`；省略 speed 仍使用 0.2。坐标导航 `navigate_to_pose` 使用独立的速度参数：默认平移 0.2 m/s、旋转 0.2 rad/s，硬上限分别为 0.5 m/s、0.8 rad/s。
 
 操作员明确发出的移动指令视为已观察通道和机械臂姿态并授权执行，不例行二次确认；已知存在外部导航任务或控制器冲突时仍应停止并报告。工具通过 `/run_management/virtual_joy` 以 10 Hz 发送速度，保持心跳；它不规划路径、不校验地图目标，也不能承诺导航避障或精确位移。时间到或取消后发送零速度；取消、连接断开、心跳丢失和停止发送失败均保留故障，不自动重试。连接失败且尚未发送运动时不额外发送移动或停止指令。
 
@@ -224,6 +237,16 @@ Python 测试使用模拟驱动，DSH 录制测试使用独立 HTTP 模型与设
 
 Agent 按操作员下达任务后不再回复的方式工作。它根据本轮指令、Task Context、技能和工具默认值自主执行，复用仍有效的观测，过程中不询问。需要现场信息时主动调用只读工具。仍缺少必要参数、目标不明确或设备异常时，停止依赖动作并报告原因。
 
-工厂采集默认在当前工位操作，底盘与升降平台保持不动。头部画面下方可见本体采集框。抓稳后按持物大小选用已录下放姿态，保持夹爪目标，到位并核实框口位置后单独打开右爪。确认入框后按 Task Context 收尾。具体姿态名称和收尾动作由当前机器的 Task Context 维护。
+在「已支持的 Skills」里编辑 `composite-skills` 可新增、修改或删除自动执行的组合。保存时校验所有声明，下一轮 Agent 和运行时使用同一版本。只有带 `steward-composite` 标记的 YAML 代码块会成为可执行流程。保存和加载配置都不会触发运动。
+
+快速移动到指定位置使用 `run_composite_skill(name="move_to_target", x=…, y=…, heading_deg=…, height_mm=…)`。地图坐标单位为米，最终朝向为 −180 至 180 度，升降高度为 150–750 整数毫米。执行前校验全部参数、地图、定位与导航空闲状态。底盘以 0.2 m/s 后退 2.5 秒并发送零速，名义位移 0.5 米。后退不检测后方障碍，零速写入不证明物理停稳。重新定位后先 X 后 Y 导航。NAVIS 坐标导航段平移上限 0.5 m/s，旋转上限 0.8 rad/s。升降与第一段导航同时发起，两者均成功才结束。失败或停止时取消进行中的导航或停止升降，不再发送下一段。
+
+仅 `agilex-cobot-magic` 的 `move_to_target` 组合会自动选择横移。后退前后与目标朝向的最短角差均须在 5° 内，后退后的朝向和目标朝向也须在同一地图轴方向的 5° 内。面向 ±Y 时可沿 X 横移，面向 ±X 时可沿 Y 横移。其余路段仍由 NAVIS 规划，可能转向。普通单点导航和独立曼哈顿技能不变。
+
+内部步骤 `lateral_shift` 只发送车身横向速度，指令最高 0.2 m/s，接近目标时减速。横移途中速度反馈超过指令上限不会单独触发停车。横移不设固定距离上限，受声明的每段超时限制。当前 Ranger Mini 配置要求里程计与地图定位一致，按车体前伸 0.56 米、后伸和左右各 0.4 米加 0.13 米余量检查局部地图中沿途最近一米。横移检查底盘状态 `base_state` 和故障码 `fault_code`，不要求 `control_mode` 为 0。横移没有原生绕障，未知或非空栅格、反馈过期、偏离路径或持续无进展会中止组合。已发出横移时请求零速，连续读取静止轮速并复核地图位姿后才报告成功。网络中断时可能无法确认停车。
+
+工厂采集时底盘保持静止，抓取阶段保持升降高度。放料使用 [composite-skills](../../../../../dsh/packages/dsh-bundle-ego-real/skills/composite-skills/SKILL.md) 中的下放组合。Agent 按持物大小选择组合，调用一次 `run_composite_skill`。运行时并行发起升降至 150 mm 和加载对应的双臂姿态，保持夹爪目标。升降柱到位停稳、双臂关节到位后下发右爪打开指令，随后双臂归零并保持夹爪目标。两个驱动独立起步，中间轨迹与串行下放不同，程序不做碰撞规划。
+
+主 Agent 在整段执行期间等待工具返回，结束后按 Task Context 复核。返回的 `steps` 包含各步参数和结果，`release_verified=false` 表示未验证实际释放。任一动作失败或缺少到位反馈时中止其余步骤，通知并行中的升降柱停止或双臂保持。运行时在驱动清理结束后释放运动权限，失败保留组合故障锁。已经下发的动作不会回滚。
 
 驱动返回 `task_success=unknown` 时由主 Agent 根据新画面核实结果。看不清是否抓稳或放置正确时停止依赖动作，说明缺少的证据。实际执行失败、超时、故障或具体冲突仍停止依赖动作；不自动清错或重试。故障恢复所需的操作员停稳确认和检查事实不由一般运动指令替代。

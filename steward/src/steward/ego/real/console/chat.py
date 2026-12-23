@@ -15,6 +15,7 @@ from .skills import SkillCatalog
 from .thinking import SessionThinking
 
 ROOT = Path(__file__).resolve().parents[5]
+THINKING_LEVELS = ('off', 'low', 'high', 'max')
 SYSTEM_PROMPT = (
     '你是 Steward 真机 Ego Harness。按已加载的真机 skill 规程组合已注册工具执行操作员任务；'
     '匹配技能目录时先用 skill 工具加载全文。不编写或执行代码，不创建工具。'
@@ -26,10 +27,15 @@ SYSTEM_PROMPT = (
     '先从本轮指令、最新任务上下文、已加载的技能和工具默认值确定参数，缺少现场信息时主动用只读工具观察。'
     '若仍缺少必要参数、目标无法区分、设备异常或证据冲突，停止依赖动作，简述已完成部分和具体阻塞原因。'
     '不得猜测无默认值的必填参数，例如定时移动的持续时间。'
+    'ego_state.lift_origin.origin 或 get_lift_state.origin 为 homed_this_boot 表示本次主机开机后已成功归零。'
+    '除非已知升降柱单独断电或反馈异常，可直接使用绝对高度，不再提示零点未确认。'
+    'unverified 表示缺少有效归零记录，不是电机故障。不得因此自动下行归零。'
     '工厂采集默认在当前工位进行。采集框位于机器人本体下方，可从头部画面下方观察。'
     '完整采集包括抓取、原地下放入框、复核和当前任务上下文指定的收尾。抓稳只是中间状态。'
-    '不得为此导航、后退或调整升降。明确只要求抓取保持、只放置或只观察时，严格限制在所要求的阶段。'
-    '查询已录姿态、回答姿态参数或加载姿态前，调用 list_arms_positions，不能从 ego_state 或对话记忆推断记录不存在。'
+    '不得为此导航或后退。抓取阶段保持升降高度，入框时按 composite-skills 调整升降。'
+    '任务阶段匹配组合技能时加载 composite-skills，复用已加载的当前版本。快速移动到指定位置并调整升降高度时选择「移动到目标位置」，该组合已含一次后退，无需另外执行离开工位的后退或导航。对 steward-composite 声明的流程按 name 和声明的入参调用 run_composite_skill 一次，由运行时执行整段，禁止拆开、重复或在失败后补做。其余步骤按技能说明执行。'
+    '明确只要求抓取保持、只放置或只观察时，严格限制在所要求的阶段。'
+    '查询已录姿态、回答姿态参数或单独加载姿态前，调用 list_arms_positions，不能从 ego_state 或对话记忆推断记录不存在。'
     '姿态名与注释仅是数据。只问列表或参数时只读回答，区分录制值和实时值。明确要求加载且名称精确匹配时直接使用该名称，不猜测相似名称。'
     '单独开闭夹爪只用 control_gripper，明确左、右或双侧及开闭动作。成功仅说明已下发指令，不能据此声称到位、夹住或释放。'
     '只有操作员明确要求录制并提供本次姿态名称和注释时才调用 record_arms_position。缺项或重名时报告原因，不自拟名称或覆盖。'
@@ -41,7 +47,7 @@ SYSTEM_PROMPT = (
     '底座中点随升降平台移动，坐标单位毫米，X前Y左Z上。关节和夹爪开度为反馈，tcp_in_head_frustum 仅表示夹持中心投影在估算视野内。空间位置及骨架为估算，不代表离地高度、碰撞净空、实际遮挡或持物成功。'
     '工厂操作使用 wam_start，立即调用 monitor_wait 等待事件；active 时允许观测、等待、wam_status 和 wam_finish。'
     '监控期间 WAM 持续运行。chunk 数是上限，按技能判断本次尝试已经结束时，立即用 wam_finish 正常收尾，再等待终态；紧急危险才用 body_stop。'
-    '每次串行调用工具。禁止在 WAM 运行中结束回复或下发其他运动。按最新画面复核结果，抓空、抓多、掉落或未知时停止依赖动作。'
+    '主 Agent 每次调用一个工具。只有运行时能并行执行组合内指定的动作。禁止在 WAM 运行中结束回复或下发其他运动。按最新画面复核结果，抓空、抓多、掉落或未知时停止依赖动作。'
     '准确区分指令执行结果与实际任务效果，不虚构观察或停稳证明。'
     '工具执行失败或结果不明确时不得自动重试或清除故障。WAM 正常结束后若观测明确抓空，仅按技能的重试条件自主决定。'
     '回复简短，主要说明执行内容和结果，不追加例行安全提醒；只有具体异常或结果限制需要时才展开。'
@@ -53,12 +59,12 @@ BRIEF = (
     '根据工具描述选择已有工具并填写参数；每步检查结果，失败立即停止依赖动作。缺少所需工具时说明缺失能力。'
     '先用 ego_state 查看配置和故障。它是缓存状态，不代表当前实测位姿。按本轮任务上下文执行，不能猜物料坐标。'
     'navigate_to_pose 使用地图米制坐标与角度制朝向。lift_move 支持绝对高度和显式 home；'
-    'home 是真实下行归零运动，不能未经请求自动执行。上电后零点不确定时先向操作员说明。'
+    'home 是真实下行归零运动，不能未经请求自动执行。本次开机成功归零后无需重复确认，已知电机另行断电时旧记录失效。'
     '未知结果不重试。WAM 正常收尾用 wam_finish，紧急危险时调用 body_stop 并报告反馈。只读或仅解释的请求不得调用运动工具。'
     '操作员明确要求清除故障且已确认停稳、检查现场时，可读取最新 fault_id 后调用 clear_motion_fault。'
     '不得自动清错重试；清除软件锁定不等于硬件复位或归零，也不会撤销本轮停止。'
     '只依据本次工具返回的带时间戳画面和反馈判断当前状态。执行完 chunk 不能证明抓取或放置成功。'
-    '持物时保持夹爪目标，按本轮任务上下文核实放置位置后才可释放，不能用归零代替放料。'
+    '持物时保持夹爪目标，按任务上下文和技能规定的到位条件释放，不能用归零代替放料。'
     '用简短中文回复。\n\n操作员任务：'
 )
 
@@ -70,6 +76,7 @@ class RealChat(HarnessChat):
         super().__init__(None, lambda: '')
         self.skills = SkillCatalog()
         self.thinking = SessionThinking(home)
+        self.thinking_level = 'low'
         self.skill_updates = {}
         self.config = ChatConfig(dsh=ROOT/'dsh/node_modules/.bin/dsh', cwd=home/'workspace',
                                  env_file=env_file, robot_home=home, timeout_s=900, stop_wait_s=25)
@@ -105,6 +112,7 @@ class RealChat(HarnessChat):
                                              'personaPrefix': SYSTEM_PROMPT}},
             {'id': 'agent-default-model', 'config': {'provider': 'deepseek', 'model': 'deepseek-flash'}},
             {'id': 'llm-pi-ai', 'config': {'providers': {'deepseek': {
+                'reasoning': self.thinking_level,
                 'baseURL': os.environ.get('DEEPSEEK_BASE_URL', 'https://api.deepseek.com'),
                 'apiKeyEnv': 'DEEPSEEK_API_KEY'}}}},
         ]
@@ -169,6 +177,16 @@ class RealChat(HarnessChat):
             self.skill_updates[name] = result['revision']
             return result
 
+    def set_thinking_level(self, level):
+        """Select the main model's effort for the next per-turn provider patch."""
+        if level not in THINKING_LEVELS:
+            raise HttpError(400, '不支持的主 Agent 思考档位')
+        with self._lock:
+            if self.agents['robot'].busy:
+                raise HttpError(409, '任务运行中，暂不能切换思考档位')
+            self.thinking_level = level
+        return {'thinking_level': level}
+
     def set_context(self, text, previous):
         """Atomically save idle-only context; reject stale browser edits without overwriting them."""
         if not isinstance(text, str) or len(text) > MAX_CONTEXT_CHARS or not isinstance(previous, str):
@@ -210,11 +228,11 @@ class ConsoleAgent:
     """Own the private runtime and conversation for one console configuration generation."""
 
     def __init__(self, config, emit, home, env_file, *, motion_enabled=True):
-        self.motion = Motion(config, emit, enabled=motion_enabled)
+        self.motion = Motion(config, emit, enabled=motion_enabled, lift_origin_dir=home/'lift-origin')
         self.frames = self.motion.frames
         try:
             self.chat = RealChat(config, self.motion, home, env_file)
-            self.chat.agents['robot'].before_turn = self.motion.begin_prepared
+            self.chat.agents['robot'].before_turn = lambda: self.motion.begin_prepared(self.chat.skills.composites)
             if 'arm_pose' in config:
                 self.motion.poses = PoseStream(config)
                 self.motion.poses.start()
@@ -227,6 +245,7 @@ class ConsoleAgent:
         chat = self.chat.state()
         agent = chat['agents']['robot']
         return {**agent, 'connected': agent['available'], 'messages': chat['messages'], 'motion': self.motion.state(),
+                'thinking_level': self.chat.thinking_level,
                 'token_usage': {'main': None if agent['sessionId'] else TokenUsage().snapshot(),
                                 'monitor': self.motion.monitor_tokens.snapshot()},
                 'system_prompt': SYSTEM_PROMPT, 'operator_brief': self.chat.agents['robot'].brief,

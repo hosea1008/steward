@@ -13,6 +13,7 @@ import tempfile
 import yaml
 
 from steward.net import HttpError
+from . import composite_plans
 
 SKILL_DIR = Path(__file__).resolve().parents[5] / 'dsh/packages/dsh-bundle-ego-real/skills'
 
@@ -22,12 +23,15 @@ class SkillCatalog:
 
     def __init__(self, source=SKILL_DIR):
         self.entries = {}
+        self.composites = {}
         self._snapshot = None
         if not source.is_dir():
             raise ValueError(f'真机技能目录不存在: {source}')
         self.source = source.resolve()
         for path in sorted(source.glob('*/SKILL.md')):
             entry = self._parse(path.parent.name, path.read_text(encoding='utf-8'))
+            if entry['name'] == 'composite-skills':
+                self.composites = composite_plans.parse(entry['text'])
             self.entries[entry['name']] = entry
 
     @staticmethod
@@ -64,6 +68,7 @@ class SkillCatalog:
         text = text.rstrip() + '\n'
         try:
             entry = self._parse(name, text)
+            plans = composite_plans.parse(text) if name == 'composite-skills' else self.composites
         except ValueError as exc:
             raise HttpError(400, str(exc)) from exc
         path = self.source / name / 'SKILL.md'
@@ -82,6 +87,7 @@ class SkillCatalog:
             self.close()
             temporary.replace(path)
             self.entries[name] = entry
+            self.composites = plans
         finally:
             temporary.unlink(missing_ok=True)
         return dict(entry)

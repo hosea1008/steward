@@ -42,10 +42,23 @@ try:
     chat.save_skill('factory-wam-operation', original+'\n编辑后的模拟规程标记。\n', original)
     assert (source/'factory-wam-operation/SKILL.md').read_text().endswith('编辑后的模拟规程标记。\n')
     chat.set_context('', chat.context())
+    chat.set_thinking_level('off')
     second = turn('只读确认当前上下文已清空。')
     chat.set_context('新会话保留的任务资料', '')
+    skill = chat.skills.detail('composite-skills')['text']
+    chat.save_skill('composite-skills', skill + '''
+## 模拟开爪
+```steward-composite
+name: fixture_open
+steps:
+  - control_gripper: {side: left, action: open}
+```
+''', skill)
+    chat.set_thinking_level('max')
     chat.new_session()
-    third = turn('新会话仅检查独立历史。')
+    third = turn('新会话检查独立历史，在模拟设备测试新增的模拟开爪组合，再快速移动到坐标 (2, -1)，朝向 75 度，高度 250 mm。')
+    chat.set_thinking_level('high')
+    turn('只读结束测试。')
     print(json.dumps({'first': first, 'second': second, 'third': third}, ensure_ascii=False))
 finally:
     chat.close()

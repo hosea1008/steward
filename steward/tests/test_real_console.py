@@ -259,6 +259,41 @@ def test_failed_context_save_keeps_previous_context(tmp_path, monkeypatch):
     assert not list(chat.context_path.parent.glob('.context-*'))
 
 
+def test_main_thinking_level_is_scoped_to_the_connected_robot(tmp_path):
+    from steward.ego.real.console.chat import ConsoleAgent
+    cfg = config()
+    cfg.pop('arm_pose', None)
+    console = Console({})
+    agent = ConsoleAgent(cfg, lambda *a: None, tmp_path, tmp_path/'missing.env', motion_enabled=False)
+    console.phase, console.agent, console.generation = 'connected', agent, 3
+    server = make_server(console, 0, '127.0.0.1').start()
+    robot = agent.chat.agents['robot']
+
+    def change(level, generation=3):
+        return call('POST', server.url+'/api/chat/thinking', dict(generation=generation, level=level))
+
+    try:
+        assert console.state()['agent']['thinking_level'] == 'low'
+        for bad in ('minimal', 'medium', None, True, []):
+            with pytest.raises(HttpError) as err:
+                change(bad)
+            assert err.value.status == 400
+        with pytest.raises(HttpError, match='切换或断开'):
+            change('off', 2)
+        for level in ('off', 'low', 'high', 'max'):
+            assert change(level) == {'thinking_level': level}
+            assert console.state()['agent']['thinking_level'] == level
+        robot.busy = True
+        with pytest.raises(HttpError, match='任务运行中'):
+            change('off')
+        robot.busy = False
+        assert agent.new_session()['thinking_level'] == 'max'
+    finally:
+        robot.busy = False
+        server.stop()
+        console.close()
+
+
 def test_new_session_rejects_busy_turn_and_preserves_context(tmp_path):
     from types import SimpleNamespace
     from steward.ego.real.console.chat import RealChat

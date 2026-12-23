@@ -89,6 +89,15 @@
         </div>
         <div class="agent-status">
           <span id="agent-status" data-i18n="agentPending"></span>
+          <label class="thinking-control">
+            <span data-i18n="thinkingLabel"></span>
+            <select id="thinking-level" data-label="thinkingLevel" disabled>
+              <option value="off" data-i18n="thinkingOff"></option>
+              <option value="low" data-i18n="thinkingLow" selected></option>
+              <option value="high" data-i18n="thinkingHigh"></option>
+              <option value="max" data-i18n="thinkingMax"></option>
+            </select>
+          </label>
           <button id="stop-agent" type="button" disabled data-i18n="stopAgent"></button>
           <button id="new-session" type="button" disabled data-i18n="newSession"></button>
         </div>

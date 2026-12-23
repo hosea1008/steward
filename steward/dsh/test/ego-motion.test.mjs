@@ -11,7 +11,7 @@ import { promisify } from 'node:util'
 import { launchProfile } from './profile-test.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
-const toolNames = ['arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'skill', 'wam_operate', 'monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait', 'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish'].sort()
+const toolNames = ['arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_lift_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'run_composite_skill', 'skill', 'wam_operate', 'monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait', 'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish'].sort()
 const jpeg = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAgACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ/AAAAAAAB//9k='
 const gripperResult = {state: 'succeeded', side: 'right', action: 'open', gripper_targets_um: {right: 100000},
   commanded_sides: ['right'], arrival_checked: false, physical_result: 'unverified'}
@@ -20,6 +20,8 @@ const poseList = {state: 'succeeded', count: 1, skipped: 0, positions: [
     arms: {left: {joint_angles_deg: [0, 5, -7, 0, 0, 0], gripper_opening_mm: 20},
       right: {joint_angles_deg: [0, 4, -5, 0, 0, 0], gripper_opening_mm: 1.6}}},
 ]}
+const liftFeedback = { state: 'succeeded', height_mm: 219.875, origin: 'homed_this_boot', homed_at_unix_s: 1749999900, speed_rpm: 0,
+  current_a: 0.12, fault_bits: 0, down_limit: false, up_limit: false, received_at_unix_s: 1750000000 }
 const navigationFeedback = { state: 'succeeded', pose_valid: true, location_lost: false,
   pose: { x: 1.2, y: -.4, heading_deg: 90 }, map_name: 'fixture-map',
   scheduler_status: 3, navigation_status: { status: 3, text: 'task finish', map_name: 'fixture-map' } }
@@ -48,8 +50,11 @@ test('console native calls carry tool descriptions and the saved context on ever
           ? {frames: ['head', 'left_wrist', 'right_wrist', 'arm_skeleton'].map(camera => ({camera, jpeg}))}
         : body.tool === 'observe_robot' ? {arm_state: {frame: 'lift_mount_midpoint', arms: {left: {gripper_mm: 61}}}}
         : body.tool === 'wam_start' ? {operation_id: '0123456789abcdef0123', state: 'running'}
+        : body.tool === 'run_composite_skill' && body.arguments.name === 'move_to_target' ? {state: 'succeeded', name: 'move_to_target'}
+        : body.tool === 'run_composite_skill' ? { state: 'succeeded', name: body.arguments.name, release_verified: false }
         : body.tool === 'control_gripper' ? gripperResult
         : req.url === '/list-arms-positions' ? poseList
+        : req.url === '/lift-state' ? liftFeedback
         : req.url === '/navigation-state' ? navigationFeedback : body.tool === 'load_arms_position' ? {state: 'succeeded', arrival_confirmed: true} : body.tool === 'move_for_duration' ? timedMoveFeedback : { state: 'succeeded', mode: 'fake' }))
     } catch (error) { failure = error; res.writeHead(500); res.end('{}') }
   }).listen(0, '127.0.0.1')
@@ -63,7 +68,10 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.deepEqual(request.tools.map(t => t.function.name).sort(), toolNames)
       const step = modelRequests.length
       modelRequests.push(request)
-      assert.ok(step <= 25)
+      assert.ok(step <= 30)
+      const effort = step < 15 ? 'low' : step < 17 ? undefined : step < 30 ? 'max' : 'high'
+      assert.equal(request.thinking.type, effort ? 'enabled' : 'disabled')
+      assert.equal(request.reasoning_effort, effort)
       const currentUser = request.messages.filter(m => m.role === 'user' && typeof m.content === 'string'
         && m.content.includes('当前任务上下文')).at(-1)?.content
       assert.ok(currentUser)
@@ -82,7 +90,9 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.match(system, /明确抓空，仅按技能的重试条件自主决定/)
       assert.match(system, /工厂采集默认在当前工位进行/)
       assert.match(system, /原地下放入框/)
-      assert.match(system, /不得为此导航、后退或调整升降/)
+      assert.match(system, /不得为此导航或后退/)
+      assert.match(system, /入框时按 composite-skills 调整升降/)
+      assert.match(JSON.stringify(request.messages), /真机组合技能/)
       assert.doesNotMatch(system, /右臂下放[大小]物体姿态|入框后.*自动归零/)
       assert.match(system, /list_arms_positions/)
       assert.match(system, /control_gripper/)
@@ -105,11 +115,11 @@ test('console native calls carry tool descriptions and the saved context on ever
         { name: 'ego_state', arguments: {} },
         { name: 'get_navigation_state', arguments: {timeout_s: 5} },
         { name: 'clear_motion_fault', arguments: {fault_id: 'fixture-fault', operator_confirmed_stopped: true, reason: '操作员已确认停稳并检查现场'} },
-        { name: 'navigate_to_pose', arguments: {x: 1.2, y: -0.4, heading_deg: 90, map_name: 'fixture-map', timeout_s: 20, position_tolerance_m: 0.05, heading_tolerance_deg: 2, linear_speed_m_s: .5, angular_speed_rad_s: .4} },
-        { name: 'lift_move', arguments: {action: 'height', height_mm: 220, timeout_s: 15} },
+        { name: 'navigate_to_pose', arguments: {x: 1.2, y: -0.4, heading_deg: 90, map_name: 'fixture-map', timeout_s: 20, position_tolerance_m: 0.05, heading_tolerance_deg: 2, linear_speed_m_s: .5, angular_speed_rad_s: .8} },
+        { name: 'lift_move', arguments: {action: 'height', height_mm: 220, speed_rpm: 350, timeout_s: 15} },
         { name: 'skill', arguments: {name: 'factory-wam-operation'} },
         { name: 'wam_operate', arguments: {prompt: 'use the right arm to pick up the tape from the box', max_chunks: 32, timeout_s: 600} },
-        { name: 'arms_zero', arguments: {timeout_s: 30} },
+        { name: 'arms_zero', arguments: {timeout_s: 30, speed_percent: 35} },
         { name: 'move_for_duration', arguments: {direction: 'backward', speed: .3, duration_s: 2} },
         { name: 'record_arms_position', arguments: {name: '准备', comment: '右臂靠近工作台'} },
         { name: 'list_arms_positions', arguments: {} },
@@ -124,6 +134,29 @@ test('console native calls carry tool descriptions and the saved context on ever
       calls[22] = { name: 'wam_finish', arguments: {operation_id: '0123456789abcdef0123'} }
       calls[23] = { name: 'wam_status', arguments: {operation_id: '0123456789abcdef0123'} }
       calls[24] = { name: 'observe_robot', arguments: {cameras: 'head,left_wrist,right_wrist', include_arm_render: true} }
+      calls[25] = { name: 'get_lift_state', arguments: {} }
+      calls[26] = { name: 'skill', arguments: {name: 'composite-skills'} }
+      calls[27] = { name: 'run_composite_skill', arguments: {name: 'fixture_open'} }
+      calls[28] = { name: 'run_composite_skill', arguments: {name: 'move_to_target', x: 2, y: -1, heading_deg: 75, height_mm: 250} }
+      if (step === 29) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /move_to_target/)
+      if (step === 28) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /release_verified/)
+      if (step === 27) {
+        const skill = JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1))
+        assert.match(skill, /parallel:.*height_mm: 150.*load_arms_position.*follow_gripper: false.*control_gripper.*arms_zero:.*open_grippers: false/s)
+        assert.match(skill, /run_composite_skill.*并行执行.*steward-composite.*name: place_small_in_bin/s)
+        assert.match(skill, /name: fixture_open/)
+        assert.match(skill, /移动到目标位置.*name: move_to_target.*move_for_duration.*manhattan_navigation.*height_mm: \$height_mm/s)
+        assert.match(skill, /起终朝向差不超过 5°.*自动横移.*0\.2 m\/s.*遇阻停止/)
+        assert.match(skill, /右臂下放小物体姿态/)
+        assert.match(skill, /右臂下放大物体姿态/)
+      }
+      if (step === 26) {
+        const feedback = JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1))
+        assert.match(feedback, /219\.875/)
+        assert.match(feedback, /homed_this_boot/)
+        assert.match(feedback, /homed_at_unix_s/)
+        assert.match(system, /本次主机开机后已成功归零/)
+      }
       if (step === 25) {
         const raw = JSON.stringify(request.messages)
         assert.match(raw, /right_wrist/)
@@ -174,16 +207,19 @@ test('console native calls carry tool descriptions and the saved context on ever
     'http://127.0.0.1:' + runtime.address().port, 'http://127.0.0.1:' + gateway.address().port,
   ], { env: { ...env, PYTHONPATH: join(root, 'src') }, timeout: 75000 }).catch(error => { throw failure || error })
   if (failure) throw failure
-  assert.equal(modelRequests.length, 26)
-  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'observe_robot', 'wam_finish', 'wam_status', 'observe_robot'])
+  assert.equal(modelRequests.length, 31)
+  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'observe_robot', 'wam_finish', 'wam_status', 'observe_robot', '/lift-state', 'run_composite_skill', 'run_composite_skill'])
   const transcript = JSON.parse(stdout)
   assert.equal(transcript.first.agents.robot.sessionId, transcript.second.agents.robot.sessionId)
   assert.notEqual(transcript.second.agents.robot.sessionId, transcript.third.agents.robot.sessionId)
-  const snapshot = { toolDefinitions: modelRequests[0].tools.map(t => t.function), requests,
+  const snapshot = { thinkingByTurn: [0, 15, 17, 30].map(i => modelRequests[i].reasoning_effort || 'off'),
+    toolDefinitions: modelRequests[0].tools.map(t => t.function), requests,
     toolCalls: transcript.first.messages.filter(e => e.role === 'tool').map(e => ({ tool: e.tool, input: e.input, status: e.status })),
     gripperResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'control_gripper').text),
     poseListResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'list_arms_positions').text),
     timedMoveResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'move_for_duration').text),
+    compositeSkill: transcript.third.messages.find(e => e.role === 'tool' && e.tool === 'skill').input,
+    liftResult: JSON.parse(transcript.third.messages.find(e => e.tool === 'get_lift_state').text),
     navigationResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'get_navigation_state').text),
     answers: transcript.second.messages.filter(e => e.role === 'assistant').map(e => e.text),
     newSessionMessages: transcript.third.messages.filter(e => e.role !== 'tool').map(e => ({role: e.role, text: e.text})),

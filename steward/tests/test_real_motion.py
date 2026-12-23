@@ -35,7 +35,7 @@ def test_reject_model_arguments_before_transport(tool, args):
         validate_arguments(tool, args)
 
 
-@pytest.mark.parametrize('key,cap', [('linear_speed_m_s', .5), ('angular_speed_rad_s', .4)])
+@pytest.mark.parametrize('key,cap', [('linear_speed_m_s', .5), ('angular_speed_rad_s', .8)])
 @pytest.mark.parametrize('value', [None, True, float('nan'), float('inf'), 0, .09, '0.2', 'above_cap'])
 def test_coordinate_speed_rejected_before_transport(key, cap, value):
     m = Motion(config(), lambda *a: None,
@@ -53,7 +53,7 @@ def test_coordinate_speed_rejected_before_transport(key, cap, value):
     ({}, (.2, .2)),
     ({'linear_speed_m_s': .5}, (.5, .2)),
     ({'angular_speed_rad_s': .4}, (.2, .4)),
-    ({'linear_speed_m_s': .5, 'angular_speed_rad_s': .4}, (.5, .4)),
+    ({'linear_speed_m_s': .5, 'angular_speed_rad_s': .8}, (.5, .8)),
 ])
 def test_coordinate_speed_defaults_and_overrides_reach_controller(speeds, expected):
     nav = NavFixture([pose(0), pose(1), pose(3)])
@@ -84,26 +84,127 @@ def test_private_api_no_actuation_and_turn_admission():
         m.close()
 
 
+@pytest.mark.parametrize('fail', [False, True])
+def test_lift_state_reads_only_and_releases_serial_even_on_failure(fail):
+    frames, released = [], []
+
+    class Lift(LiftController):
+        def _open(self, port):
+            self._fd = -1
+
+        def _exchange(self, payload):
+            frames.append(payload)
+            assert payload[0] == 3
+            register = int.from_bytes(payload[1:3], 'big')
+            if fail and register == 0xE8:
+                raise LiftError('串口响应超时')
+            return {0xE1: bytes([0, 0, 0, 25]), 0xE3: bytes([0, 2, 0, 0]),
+                    0xE8: (439750).to_bytes(4, 'big'), 0x54: bytes([1, 1])}[register]
+
+        def _disconnect(self):
+            released.append(self.port)
+            self._fd = None
+
+    m = Motion(config(), lambda *a: None, enabled=False, lift_factory=Lift)
+    try:
+        m._latch_fault({'error': 'existing fault'})
+        m.last_result = {'state': 'failed', 'error': 'previous action'}
+        before = m.state()
+        assert 'get_lift_state' in before['tools']
+        result = call('POST', m.http.url+'/lift-state', {'token': m.token, 'arguments': {}})
+        if fail:
+            assert result == {'state': 'failed', 'error': '串口响应超时'}
+        else:
+            assert result.pop('received_at_unix_s') > 0
+            assert result == dict(state='succeeded', height_mm=219.875, origin='unverified',
+                                  speed_rpm=0, current_a=.25, fault_bits=2, down_limit=False, up_limit=False)
+        assert len(frames) == (3 if fail else 4)
+        assert released == [m.config['lift']['port']]
+        assert m.state() == before
+        assert not m.reading_lift and not m.readers
+    finally:
+        m.close()
+
+
+def test_lift_status_and_motion_exclude_each_other_and_discard_cancelled_feedback():
+    gone = threading.Event()
+    args = dict(action='home', timeout_s=3)
+
+    class Lift:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def read_status_once(self):
+            with pytest.raises(HttpError, match='读取期间'):
+                m.execute('lift_move', args)
+            with pytest.raises(HttpError, match='串口'):
+                m.read_lift_state({})
+            gone.set()
+            return lift_sample(0)
+
+        def reset(self, timeout, speed_rpm):
+            with pytest.raises(HttpError, match='串口'):
+                m.read_lift_state({})
+            return lift_sample(0)
+
+        def close(self):
+            pass
+
+    m = Motion(config(), lambda *a: None, lift_factory=Lift)
+    try:
+        m.begin()
+        with pytest.raises(HttpError, match='不接受参数'):
+            m.read_lift_state(args)
+        assert m.read_lift_state({}, gone.is_set) == {'state': 'failed', 'error': '升降柱状态读取已取消'}
+        assert m.execute('lift_move', args)['state'] == 'succeeded'
+    finally:
+        m.close()
+
+
+@pytest.mark.parametrize('speed', [0, -1, 1001, True, 500.5, '500', None])
+@pytest.mark.parametrize('args', [dict(action='home'), dict(action='height', height_mm=220)])
+def test_invalid_lift_speed_is_rejected_before_device_access(args, speed):
+    with pytest.raises(HttpError, match='speed_rpm'):
+        validate_arguments('lift_move', dict(args, speed_rpm=speed, timeout_s=10))
+    lift = settling_lift([])
+    with pytest.raises(ValueError, match='speed_rpm'):
+        if args['action'] == 'home':
+            lift.reset(speed_rpm=speed)
+        else:
+            lift.set_height(220, speed_rpm=speed)
+    assert not lift.writes
+
+
 def test_lift_height_and_explicit_home_are_distinct():
     calls = []
     class Lift:
         def __init__(self, port, **kw):
             calls.append(('open', port))
-        def set_height(self, height, timeout):
-            calls.append(('height', height, timeout))
+        def set_height(self, height, timeout, speed_rpm):
+            calls.append(('height', height, timeout, speed_rpm))
             return dict(height=height, speed_rpm=0)
-        def reset(self, timeout):
-            calls.append(('home', timeout))
+        def reset(self, timeout, speed_rpm):
+            calls.append(('home', timeout, speed_rpm))
             return dict(height=0, speed_rpm=0)
         def close(self):
             calls.append(('close',))
     m = Motion(config(), lambda *a: None, lift_factory=Lift)
     try:
         m.begin()
-        assert m.execute('lift_move', dict(action='height', height_mm=220, timeout_s=12))['state'] == 'succeeded'
+        limits = m.state()['limits']
+        assert (limits['lift_rpm'], limits['max_lift_rpm'], limits['zero_arm_percent']) == (900, 1000, 50)
+        assert limits['max_zero_arm_percent'] == 100
+        result = m.execute('lift_move', dict(action='height', height_mm=220, timeout_s=12, speed_rpm=350))
+        assert result['state'] == 'succeeded' and result['requested_speed_rpm'] == 350
+        assert result['feedback']['speed_rpm'] == 0
+        assert calls[-2] == ('height', 220, 12, 350)
         assert [c[0] for c in calls] == ['open', 'height', 'close']
         assert m.execute('lift_move', dict(action='home', timeout_s=25))['state'] == 'succeeded'
-        assert calls[-2] == ('home', 25)
+        assert calls[-2] == ('home', 25, 900)
+        m.execute('lift_move', dict(action='home', speed_rpm=1000, timeout_s=25))
+        assert calls[-2] == ('home', 25, 1000)
+        m.execute('lift_move', dict(action='height', height_mm=220, timeout_s=12))
+        assert calls[-2] == ('height', 220, 12, 900)
         m.stop()
         with pytest.raises(HttpError):
             m.execute('lift_move', dict(action='home', timeout_s=1))
@@ -461,12 +562,13 @@ def test_lift_cancellation_prevents_even_configuration_writes():
     writes = []
     lift._write = lambda *args: writes.append(args)
     with pytest.raises(LiftError, match='停止'):
-        lift._configure()
+        lift._configure(100)
     assert writes == []
 
 
 @pytest.mark.parametrize('home', [False, True])
-def test_lift_register_sequence_fixes_speed_and_homes_only_on_request(home):
+@pytest.mark.parametrize('speed', [None, 1, 350, 1000])
+def test_lift_register_sequence_sets_speed_and_homes_only_on_request(home, speed):
     lift = LiftController.__new__(LiftController)
     lift._io_lock = threading.RLock()
     lift._operation_lock = threading.Lock()
@@ -479,9 +581,12 @@ def test_lift_register_sequence_fixes_speed_and_homes_only_on_request(home):
     final = {**start, 'height': 0 if home else 220, 'down_limit': home}
     states = chain([start, start], repeat(final))
     lift.status = lambda: next(states)
-    result = lift.reset(timeout=1) if home else lift.set_height(220, timeout=1)
+    options = {} if speed is None else {'speed_rpm': speed}
+    result = lift.reset(timeout=1, **options) if home else lift.set_height(220, timeout=1, **options)
     assert result == final
-    assert (0x1D, round(400*8192/3000)) in writes
+    speed_raw = round((900 if speed is None else speed)*8192/3000)
+    assert (0x1D, speed_raw) in writes
+    assert [v for reg, v in writes if reg == 0x06 and v] == ([-speed_raw] if home else [])
     assert [value for register, value in writes if register == 0x4C] == ([0, 0, 0] if home else [])
     assert bool(positions) is not home
 
@@ -545,7 +650,7 @@ def test_failed_lift_keeps_position_feedback_separate_from_stop_outcome(stop_con
     class Lift:
         def __init__(self, *args, **kwargs):
             pass
-        def set_height(self, height, timeout):
+        def set_height(self, height, timeout, speed_rpm):
             raise LiftError('fixture position failure', feedback=measured)
         def stop(self):
             if not stop_confirmed:
@@ -658,7 +763,7 @@ def test_clear_fault_allows_a_new_explicit_action_but_never_replays_one():
     class Lift:
         def __init__(self, *args, **kwargs):
             calls.append('open')
-        def set_height(self, height, timeout):
+        def set_height(self, height, timeout, speed_rpm):
             calls.append(height)
             return lift_sample(height)
         def close(self):

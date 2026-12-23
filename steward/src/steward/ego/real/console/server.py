@@ -50,6 +50,11 @@ def make_server(console: Console, port: int = 8400, host: str = '0.0.0.0') -> Js
             raise HttpError(400, '保存上下文需要当前配置 generation')
         return console.set_context(body.get('text'), body.get('previous'), body['generation'])
 
+    def thinking(query, body):
+        if not isinstance(body, dict) or type(body.get('generation')) is not int:
+            raise HttpError(400, '设置思考档位需要当前配置 generation')
+        return console.set_thinking_level(body.get('level'), body['generation'])
+
     def new_session(query, body):
         if not isinstance(body, dict) or type(body.get('generation')) is not int:
             raise HttpError(400, '新建会话需要当前配置 generation')
@@ -85,5 +90,6 @@ def make_server(console: Console, port: int = 8400, host: str = '0.0.0.0') -> Js
         ('POST', '/api/chat/leave'): lambda q, b: heartbeat(b, True),
         ('POST', '/api/chat/stop'): lambda q, b: console.stop_agent(),
         ('POST', '/api/chat/new'): new_session,
+        ('POST', '/api/chat/thinking'): thinking,
         ('POST', '/api/context'): context,
     }, host=host, port=port, name='real-console')

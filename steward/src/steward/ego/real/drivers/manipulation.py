@@ -12,10 +12,11 @@ import tempfile
 import time
 
 from steward.net import HttpError
-from . import arm_restore, gripper
+from . import arm_restore, arm_zero, gripper
 from .arm_recovery import ACTIVATION_TIMEOUT_S
 
 WAM_SPEED_PERCENT = 25
+ZERO_DEFAULTS = dict(open_grippers=True, speed_percent=arm_zero.DEFAULT_SPEED_PERCENT)
 
 # Joint control defaults are independent of material prompts and chunk budgets.
 WAM_DEFAULTS = dict(control_mode='movej', action_dt=.05, model_fps=30., wait_tol_deg=3.,
@@ -41,17 +42,18 @@ def resolve(tool, args):
     if tool == 'load_arms_position':
         return arm_restore.resolve(args)
     fields = ({'prompt', 'max_chunks', 'timeout_s', 'expected_execute_steps'} | WAM_DEFAULTS.keys()
-              if tool == 'wam_operate' else {'timeout_s', 'open_grippers'})
+              if tool == 'wam_operate' else {'timeout_s'} | ZERO_DEFAULTS.keys())
     if not isinstance(args, dict) or args.keys() - fields:
-        raise HttpError(400, '未知机械臂工具参数；设备地址和速度不可覆盖')
+        raise HttpError(400, '未知机械臂工具参数')
     def number(key, low, high, integer=False):
         v = values.get(key)
         if (type(v) not in ((int,) if integer else (int, float))
                 or not math.isfinite(v) or not low <= v <= high):
             raise HttpError(400, f'{key} 必须在 {low}–{high} 之间' + ('且为整数' if integer else ''))
-    values = {**(WAM_DEFAULTS if tool == 'wam_operate' else {'open_grippers': True}), **args}
+    values = {**(WAM_DEFAULTS if tool == 'wam_operate' else ZERO_DEFAULTS), **args}
     number('timeout_s', .1, 600)
     if tool == 'arms_zero':
+        number('speed_percent', 1, arm_zero.MAX_SPEED_PERCENT, integer=True)
         if type(values.get('open_grippers')) is not bool:
             raise HttpError(400, 'open_grippers 必须为布尔值；默认 true，会释放持物')
         return values

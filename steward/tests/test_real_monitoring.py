@@ -208,6 +208,24 @@ def test_veomni_quit_ack_required_and_no_commands_in_finish_callback(tmp_path):
     assert completion(dict(status='complete', completed_chunks=4), 4, False)['finish_reason'] == 'budget'
 
 
+def test_deepseek_observer_keeps_thinking_disabled(monkeypatch):
+    requests = []
+    def model(query, body):
+        requests.append(body)
+        return dict(choices=[dict(message=dict(content='{"status":"normal","evidence":"fixture"}'))])
+
+    server = JsonServer({('POST', '/chat/completions'): model}).start()
+    try:
+        monkeypatch.setenv('DEEPSEEK_BASE_URL', server.url)
+        monkeypatch.setenv('DEEPSEEK_API_KEY', 'fixture')
+        result = observation._vision(dict(provider='deepseek', question='fixture', frames=[]))
+        assert result['status'] == 'normal'
+        assert requests[0]['thinking'] == {'type': 'disabled'}
+        assert 'reasoning_effort' not in requests[0]
+    finally:
+        server.stop()
+
+
 def test_visual_observer_calls_only_selected_model_and_retains_evidence(monkeypatch, tmp_path):
     requests = []
     def model(query, body):

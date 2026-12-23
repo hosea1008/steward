@@ -58,6 +58,8 @@ export interface MoveForDurationRequest {
 export interface LiftMoveRequest {
   action: 'height' | 'home'
   height_mm?: number
+  /** Positive motor RPM for either action, 1–1000. Defaults to 900. */
+  speed_rpm?: number
   timeout_s: number
 }
 
@@ -100,6 +102,8 @@ export interface ControlGripperRequest {
 /** Joint zero opens grippers by default; false preserves their targets. */
 export interface ArmsZeroRequest {
   timeout_s: number
+  /** Joint speed on both arms, 1–100 percent. Defaults to 50. */
+  speed_percent?: number
   open_grippers?: boolean
 }
 
@@ -186,7 +190,7 @@ export interface EgoManipulation {
    */
   operateWam(request: WamOperateRequest, signal?: AbortSignal): Promise<JsonObject>
   /** Move both arms to joint zero, optionally opening grippers to their queried limits.
-   * @param request - deadline and optional gripper-opening choice (defaults to true).
+   * @param request - deadline, optional joint speed and gripper-opening choice (defaults to true).
    * @param signal - cancellation; physical rest still needs confirmation after failure.
    * @returns measured joint arrival with separate gripper feedback, or failure with stop evidence.
    */
@@ -206,6 +210,12 @@ export interface EgoNavigation {
 
 /** Optional parameterized motion capability; it does not imply ESim prediction support. */
 export interface EgoMotion {
+  /** Execute one registered motion sequence under exclusive ownership of the robot.
+   * @param request - sequence name and, for travel, the complete target in meters, degrees and millimeters.
+   * @param signal - cancel pending steps and interrupt active drivers.
+   * @returns per-step outcomes. Release and placement require separate verification.
+   */
+  runCompositeSkill(request: { name: string, x?: number, y?: number, heading_deg?: number, height_mm?: number }, signal?: AbortSignal): Promise<JsonObject>
   /** Send body-frame velocity for a finite interval, then request zero velocity.
    * @param request - direction, optional positive speed (default 0.2, maximum 0.5), duration 0.1–60 s.
    * @param signal - cancellation propagated to a zero command and transport cleanup.
@@ -218,8 +228,13 @@ export interface EgoMotion {
    * @returns runtime outcome; inspect its state before dependent work and never retry an uncertain outcome automatically.
    */
   navigateToPose(request: NavigateToPoseRequest, signal?: AbortSignal): Promise<JsonObject>
+  /** Read the lift encoder, speed, current, limits and fault bits without commanding the motor.
+   * @param signal - cancel the observation without sending a stop.
+   * @returns live feedback and origin from the successful home record for this host boot, independent of encoder height.
+   */
+  readLiftState(signal?: AbortSignal): Promise<JsonObject>
   /** Set an absolute lift height or explicitly establish zero.
-   * @param request - action, optional height and execution deadline.
+   * @param request - action, optional height, optional motor RPM and execution deadline.
    * @param signal - cancellation propagated to the runtime.
    * @returns runtime outcome including failure and available stop feedback.
    */

@@ -1,6 +1,6 @@
 # Real robot tools
 
-The default export and `./provider` implement the workstation admission API used by the native `ego-real` profile. `./motion` registers `get_navigation_state`, `navigate_to_pose`, `move_for_duration`, `lift_move`, `wam_operate`, `arms_zero`, `control_gripper`, `record_arms_position`, `list_arms_positions`, `load_arms_position`, `clear_motion_fault`, `ego_state` and `body_stop` for the real console's native overlay. The model calls existing tools directly; registrations use the normal guarded tool pipeline and are disposed with their plugin.
+The default export and `./provider` implement the workstation admission API used by the native `ego-real` profile. `./motion` registers `run_composite_skill`, `get_navigation_state`, `navigate_to_pose`, `move_for_duration`, `get_lift_state`, `lift_move`, `wam_operate`, `arms_zero`, `control_gripper`, `record_arms_position`, `list_arms_positions`, `load_arms_position`, `clear_motion_fault`, `ego_state` and `body_stop` for the real console's native overlay. The model calls existing tools directly; registrations use the normal guarded tool pipeline and are disposed with their plugin.
 
 The console overlay loads `./motion-provider` as the `ctx.ego` provider and `./motion` as its tool consumer. Only the provider receives `endpoint`, a private `token`, and `timeoutMs`; the tool plugin has no connection configuration. The provider exposes the optional `EgoMotion`, `EgoNavigation` and `EgoManipulation` interfaces declared in `@steward/dsh-ego`, plus cached `summary` and turn-scoped `stop`. It reuses the Ego HTTP client base, but Motion does not implement the base client's other Ego API endpoints. The overlay disables the workstation provider and tools and does not load the simulation bundle. A provider registration alone exposes no model tools.
 
@@ -18,7 +18,7 @@ Build with `pnpm --dir steward/dsh run build` from the repository root. The reco
 
 调用路径固定为：模型工具 → `ctx.ego` 服务接口 → 真机 provider → Python 运行时 → 设备驱动。模型工具只依赖服务定义，不能直接请求 HTTP、打开设备、读取设备凭据或用 `instanceof` 依赖某个具体 provider。Task context 中的物料位置等资料也不属于工具实现。
 
-1. **定义服务能力。** 在 [dsh-ego 服务定义](../dsh-ego/src/index.ts) 中声明参数、返回值和取消语义。导航和升降使用可选的 `EgoMotion` 能力，只读导航查询使用独立的可选 `EgoNavigation`；其他 provider 未实现该能力时不应伪造支持。工具插件必须在注册前检查所需能力，缺失时明确报错。新的能力不应为了复用接口而冒充 ESim 预测。
+1. **定义服务能力。** 在 [dsh-ego 服务定义](../dsh-ego/src/index.ts) 中声明参数、返回值和取消语义。导航、升降控制和升降柱状态查询使用可选的 `EgoMotion` 能力，只读导航查询使用独立的可选 `EgoNavigation`；其他 provider 未实现该能力时不应伪造支持。工具插件必须在注册前检查所需能力，缺失时明确报错。新的能力不应为了复用接口而冒充 ESim 预测。
 2. **实现运行时和驱动。** 设备协议放在 `steward/src/steward/ego/real/drivers/`，地址来自设备配置，目标来自入参。在 `motion.py` 中完成参数校验和执行分派，复用当前的动作串行化、取消、超时和故障处理。只读查询使用独立连接及取消生命周期；查询失败或取消只关闭查询连接，不停止设备、不修改运动故障或覆盖动作结果，并允许故障锁定和禁用运动时诊断。设备访问前拒绝无效参数，固定限速不交给模型修改。明确何时可报告成功、停止有哪些反馈，以及通信失败后哪些结果未知。打开设备不能自动运动。
 3. **实现 provider。** 在 [motion-provider.ts](src/motion-provider.ts) 中实现服务方法，将业务参数转换成运行时请求。地址、私有 token、HTTP 路径和传输超时只放在这一层；逐层传递 `AbortSignal`，不自动重试结果不确定的动作。需要新增运行时能力时同时更新服务定义，不能让工具绕过接口补发请求。
 4. **注册模型工具。** 在 [motion.ts](src/motion.ts) 中声明 `inject: ['ego', 'tools', 'llm', 'attachments']`，通过 `ctx.effect(() => ctx.tools.register(...))` 注册和释放工具。执行函数只调用 `ctx.ego` 暴露的方法。描述写清用途、物理效果、前提、完成证据和失败处理；参数说明写清单位、坐标系、范围、必填项和互斥关系。Harness 自动把描述和参数定义送入模型请求，代码注释不会替代工具描述。
@@ -28,6 +28,12 @@ Build with `pnpm --dir steward/dsh run build` from the repository root. The reco
 在 `steward/dsh` 下运行 `pnpm run build`，再运行 `node --test test/ego-motion-service.test.mjs test/ego-motion.test.mjs test/ego-real.test.mjs`。测试环境的 PATH 需要包含 pnpm 和 Python 3.11+；控制台与运动运行时的 Python 回归测试位于 `steward/tests/test_real_console.py` 和 `steward/tests/test_real_motion.py`。
 
 Task context is managed by the [console](../../../src/steward/ego/real/console/README.md#task-context-的保存和发送), not by individual tools. Each turn includes the saved snapshot as logged user data, including an explicit empty value after clearing it. Tool descriptions stay generic so the same tool can act on different operator-provided contexts.
+
+## 自动执行组合技能
+
+`run_composite_skill` 通过 `ctx.ego.motion.runCompositeSkill` 和私有 `/execute` 路由调用本轮的组合技能。模型传名称。快速移动组合还要求完整的 `x`、`y`、`heading_deg` 和 `height_mm`，不能覆盖固定参数或提交步骤。新增流程按[组合声明格式](../dsh-bundle-ego-real/README.md#添加组合技能)编辑技能文档。加载及网页保存时由 [composite_plans.py](../../../src/steward/ego/real/console/composite_plans.py) 校验工具、参数和允许的并行组合。校验失败保留原文与可执行版本。
+
+[composite.py](../../../src/steward/ego/real/composite.py) 在运动开始前解析流程引用的全部姿态，Motion 持有一次运动权限。每组动作全部完成、驱动关闭且反馈满足条件后才进入下一组。扩展可执行工具范围时，需同步定义设备占用、允许重叠的动作、完成反馈和同组中断处理。用 `tests/test_real_composite.py`、`tests/test_real_skills.py` 覆盖并行、停止、故障和文档更新，用模拟会话核对模型调用。
 
 ## 夹爪开闭
 
@@ -55,7 +61,7 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 ## WAM 和双臂归零
 
-`wam_operate` 和 `arms_zero` 分别调用 `ctx.ego.manipulation.operateWam` / `zeroArms`；provider 均转发到 Motion `/execute`，与底盘和升降串行化。参数在打开进程或设备前由 `drivers/manipulation.py` 验证并解析默认值。地址、Python 环境和依赖路径只来自机器人配置；工具中没有物料判断、固定 prompt 或 chunk 数。`factory-wam-operation` 负责这些任务参数和后续顺序。`arms_zero.open_grippers` 可省略，运行时默认 true，归零时打开双夹爪；工具描述要求不再询问该可选参数，显式 false 保留夹爪目标。
+`wam_operate` 和 `arms_zero` 分别调用 `ctx.ego.manipulation.operateWam` / `zeroArms`；provider 均转发到 Motion `/execute`，与底盘和升降串行化。参数在打开进程或设备前由 `drivers/manipulation.py` 验证并解析默认值。地址、Python 环境和依赖路径只来自机器人配置；工具中没有物料判断、固定 prompt 或 chunk 数。`factory-wam-operation` 负责这些任务参数和后续顺序。`arms_zero.speed_percent` 可按次调整双臂关节归零速度。`arms_zero.open_grippers` 可省略，运行时默认 true，归零时打开双夹爪；工具描述要求不再询问该可选参数，显式 false 保留夹爪目标。
 
 `drivers/wam.py` 的 `ADAPTERS` 统一供配置校验、设备列表和 worker 选择驱动。当前的 `drivers/veomni.py` 对接 VeOmni zhongzm。新增版本需注册驱动，提供 `NAME`、`PATH_FIELDS` 和 `execute`，验证握手、取消、反馈和正常停止，更新部署配置与模拟协议测试。部署地址和 SDK 路径由控制台管理，工具只接收任务参数。`drivers/arm_zero.py` 保存独立双臂归零算法。worker 共用 `/tmp/piper-real-robot.lock`，禁止同本机遵守该锁的其他 Piper 客户端同时控制；不承诺阻止忽略该锁的外部程序。
 
@@ -67,7 +73,7 @@ WAM 的成功结果只表示有限 chunk 执行结束，保留 `task_success=unk
 
 `move_for_duration` → `ctx.ego.motion.moveForDuration` → provider `/execute` → `Motion` → `drivers/timed_move.py`。驱动独立保存 NAVIS 虚拟摇杆协议，不导入或启动 `../NAVIS`。复用 `navigation.websocket_url`，不读取地图或物料位置，不发送导航任务、自动恢复或 HTTP 登录。与其他运动共用串行化、禁用运动检查、取消和故障锁。
 
-`direction` 与 `duration_s` 必填，`speed` 可选、默认 0.2、固定上限 0.5；校验由运行时在打开连接之前完成，不静默截断超限值。方向、单位和范围由工具参数描述送入模型，部署、使用限制及结果语义见控制台指南。修改默认速度或范围时同步运行时解析、工具描述、网页文案和行为测试；地图导航使用独立的可选参数 `linear_speed_m_s`（0.1–0.5 m/s）和 `angular_speed_rad_s`（0.1–0.4 rad/s），均默认 0.2，由 Motion 解析并验证上限后送入控制器。
+`direction` 与 `duration_s` 必填，`speed` 可选、默认 0.2、固定上限 0.5；校验由运行时在打开连接之前完成，不静默截断超限值。方向、单位和范围由工具参数描述送入模型，部署、使用限制及结果语义见控制台指南。修改默认速度或范围时同步运行时解析、工具描述、网页文案和行为测试；地图导航使用独立的可选参数 `linear_speed_m_s`（0.1–0.5 m/s）和 `angular_speed_rad_s`（0.1–0.8 rad/s），均默认 0.2，由 Motion 解析并验证上限后送入控制器。
 
 操作员明确指令作为现场观察后的执行授权；模型可直接调用已注册工具，不为普通动作重复索取安全确认。工具描述区分执行失败与缺少独立物理效果验证，后者不单独增加审批步骤。故障锁、参数校验、限速和取消语义仍由运行时执行，故障恢复不能伪造操作员的停稳检查事实。
 

@@ -400,6 +400,18 @@ pre {
   color:var(--muted);
 }
 #agent-status { margin-right:auto; }
+.thinking-control {
+  display:flex;
+  align-items:center;
+  gap:4px;
+  margin-right:4px;
+}
+#thinking-level {
+  height:28px;
+  padding:2px 3px;
+  border-radius:4px;
+}
+#thinking-level:disabled { cursor:not-allowed; opacity:.65; }
 #stop-agent:enabled {
   background:#9f302e;
   border-color:#e46860;
