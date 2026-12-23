@@ -17,6 +17,7 @@ test('motion tools use a substitute Ego service and release their registrations'
   ctx.provide('ego', {
     summary: record('summary'), stop: record('stop'),
     motion: { runCompositeSkill: record('composite'), moveForDuration: record('timed-move'), navigateToPose: record('navigate'), readLiftState: record('lift-state'), moveLift: record('lift'), clearFault: record('clear') },
+    materials: { query: record('materials'), queryLocations: record('locations') },
     navigation: { readState: record('navigation-state') },
     manipulation: { controlGripper: record('gripper'), operateWam: record('wam'), zeroArms: record('zero'), recordArmsPosition: record('pose'), listArmsPositions: record('list'), loadArmsPosition: record('restore') },
   })
@@ -26,7 +27,7 @@ test('motion tools use a substitute Ego service and release their registrations'
   } })
   try {
     await ctx.plugin(motionTools)
-    assert.deepEqual([...definitions.keys()].sort(), ['arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_lift_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'run_composite_skill', 'wam_operate'])
+    assert.deepEqual([...definitions.keys()].sort(), ['arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_lift_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'query_locations', 'query_materials', 'record_arms_position', 'run_composite_skill', 'wam_operate'])
     const composite = { name: 'place_large_in_bin' }
     const nav = { x: 1, y: 2, heading_deg: 90, map_name: 'fixture', timeout_s: 20,
       position_tolerance_m: .05, heading_tolerance_deg: 2, linear_speed_m_s: .5, angular_speed_rad_s: .8 }
@@ -38,12 +39,14 @@ test('motion tools use a substitute Ego service and release their registrations'
     const grip = { side: 'both', action: 'close' }
     const zero = { timeout_s: 30, speed_percent: 65 }
     const clear = { fault_id: 'fixture-fault', operator_confirmed_stopped: true, reason: 'operator inspected' }
-    for (const [name, args] of [['ego_state', {}], ['get_lift_state', {}], ['get_navigation_state', { timeout_s: 5 }], ['navigate_to_pose', nav], ['lift_move', lift], ['move_for_duration', timed], ['clear_motion_fault', clear], ['wam_operate', wam], ['arms_zero', zero], ['control_gripper', grip], ['record_arms_position', pose], ['list_arms_positions', {}], ['load_arms_position', load], ['run_composite_skill', composite], ['body_stop', {}]]) {
+    for (const [name, args] of [['ego_state', {}], ['get_lift_state', {}], ['query_locations', {count_only: true}], ['query_materials', { queries: ['001', '样品'] }], ['get_navigation_state', { timeout_s: 5 }], ['navigate_to_pose', nav], ['lift_move', lift], ['move_for_duration', timed], ['clear_motion_fault', clear], ['wam_operate', wam], ['arms_zero', zero], ['control_gripper', grip], ['record_arms_position', pose], ['list_arms_positions', {}], ['load_arms_position', load], ['run_composite_skill', composite], ['body_stop', {}]]) {
       assert.deepEqual(await definitions.get(name).execute(args, { signal: controller.signal }), { state: 'succeeded' })
     }
     assert.deepEqual(calls, [
       { name: 'summary', args: [controller.signal] },
       { name: 'lift-state', args: [controller.signal] },
+      { name: 'locations', args: [{count_only: true}, controller.signal] },
+      { name: 'materials', args: [{ queries: ['001', '样品'] }, controller.signal] },
       { name: 'navigation-state', args: [{ timeout_s: 5 }, controller.signal] },
       { name: 'navigate', args: [nav, controller.signal] },
       { name: 'lift', args: [lift, controller.signal] },
@@ -109,6 +112,8 @@ test('motion provider forwards credentials privately and closes an aborted reque
   const clear = { fault_id: 'fixture-fault', operator_confirmed_stopped: true, reason: 'operator inspected' }
   assert.deepEqual(await ctx.ego.motion.clearFault(clear), { mode: 'fake' })
   assert.deepEqual(await ctx.ego.motion.readLiftState(), { mode: 'fake' })
+  assert.deepEqual(await ctx.ego.materials.queryLocations({}), { mode: 'fake' })
+  assert.deepEqual(await ctx.ego.materials.query({ queries: ['001'] }), { mode: 'fake' })
   assert.deepEqual(await ctx.ego.navigation.readState({ timeout_s: 5 }), { mode: 'fake' })
   const controller = new AbortController(), args = { action: 'height', height_mm: 200, speed_rpm: 700, timeout_s: 4 }
   const pending = ctx.ego.motion.moveLift(args, controller.signal)
@@ -123,6 +128,8 @@ test('motion provider forwards credentials privately and closes an aborted reque
     { path: '/stop', body: { token: 'fixture-secret' } },
     { path: '/clear-fault', body: { arguments: clear, token: 'fixture-secret' } },
     { path: '/lift-state', body: { arguments: {}, token: 'fixture-secret' } },
+    { path: '/query-locations', body: { arguments: {}, token: 'fixture-secret' } },
+    { path: '/query-materials', body: { arguments: { queries: ['001'] }, token: 'fixture-secret' } },
     { path: '/navigation-state', body: { arguments: { timeout_s: 5 }, token: 'fixture-secret' } },
     { path: '/execute', body: { tool: 'lift_move', arguments: args, token: 'fixture-secret' } },
   ])
@@ -181,4 +188,13 @@ test('missing composite capability fails before registration', () => {
   const manipulation = { recordArmsPosition() {}, loadArmsPosition() {}, listArmsPositions() {}, controlGripper() {} }
   assert.throws(() => motionTools.apply({ ego: { motion: { readLiftState() {} }, navigation: {}, manipulation },
     effect() { assert.fail('registered a tool') } }), /composite motion support/)
+})
+
+test('missing warehouse query capability fails before registration', () => {
+  const manipulation = { recordArmsPosition() {}, loadArmsPosition() {}, listArmsPositions() {}, controlGripper() {} }
+  const motion = { readLiftState() {}, runCompositeSkill() {} }
+  assert.throws(() => motionTools.apply({ ego: { motion, navigation: {}, manipulation },
+    effect() { assert.fail('registered a tool') } }), /material query support/)
+  assert.throws(() => motionTools.apply({ ego: { motion, navigation: {}, manipulation, materials: {query() {}} },
+    effect() { assert.fail('registered a tool') } }), /location query support/)
 })

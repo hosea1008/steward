@@ -51,6 +51,8 @@ PYTHONPATH=steward/src steward/.venv/bin/python -m steward.ego.real.console --ke
 
 | 工具 | 参数 | 行为 |
 | --- | --- | --- |
+| `query_locations` | 可选 `location_codes`（1–50 个库位编号字符串）、`count_only`（默认 false） | 只读查询库位，包含空库位。省略编号查全部，传 `count_only=true` 只统计数量 |
+| `query_materials` | `queries`（1–50 个名称或编码字符串） | 只读批量查询物料、备注、总库存、各库位库存和目标位姿。编码保留前导零 |
 | `get_navigation_state` | `timeout_s`（必填，0.1–30 秒） | 只读获取底盘地图位置、朝向、定位有效性、两层导航状态、当前任务及进度 |
 | `navigate_to_pose` | `x`、`y`（地图米制坐标），`heading_deg`（相对地图 +X 的角度，−180 至 180），`map_name`，`timeout_s`，`position_tolerance_m`，`heading_tolerance_deg` | 单个地图目标位姿，开启避障；可选 `linear_speed_m_s`（0.1–0.5 m/s）和 `angular_speed_rad_s`（0.1–0.8 rad/s），均默认 0.2；不含物料坐标或固定路线 |
 | `move_for_duration` | `direction`、`duration_s`；可选 `speed` | 底盘按自身坐标系定时移动；默认速度 0.2，上限 0.5，到时发送零速度 |
@@ -86,6 +88,12 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 升降到达目标附近后先发送停止，在本次动作期限内等待连续两次零转速反馈，再核验实测高度误差小于 2 mm；等待期间不再发送目标位置。显式停止默认最多等待 2 秒停稳反馈，通信读取另受串口超时约束。停稳超时或高度不符仍报告失败，并在 `feedback` 中保留可取得的最后实测状态；停止确认与到位成功分别报告。
 
 “停止任务”、断开连接和进程正常退出会取消本控制台发起的动作，等待驱动结束后释放连接。模型请求断连或工具 HTTP 请求超时也会触发取消。停止反馈超时会保留故障，不能显示已安全停止。网页按钮是软件取消，不是硬件急停；宿主断电、网络完全失联时无法保证远程底盘收到取消，现场硬件安全设施仍须有效。
+
+物料系统地址由真机配置的 `materials_url` 指定。连接后，独立线程每隔 `health_interval_s`（默认 2 秒）读取一次 `/materials` 和 `/locations`，两个接口均可解析才显示在线。设备探测结果仅供显示，工具调用时重新读取。服务异常不会中断相机或触发运动故障锁。
+
+`query_locations` 只请求 `/locations`，不依赖物料接口。按完整库位编号精确查询，纯数字字符串无精确匹配时尝试加“库位”前缀。返回去重后匹配的 `location_count`、未找到的编号 `not_found` 和跨地图同名编号 `ambiguous`。非计数模式的 `locations` 包含 `location_code`、`map_name`、`x`、`y`、`heading_deg` 和 `height_mm`。只查询时不移动。明确要求移动到库位时，在当前地图唯一匹配后按组合技能移动，不要求库位有货。
+
+`query_materials` 按编码优先、完整名称次之匹配。返回的 `results` 按去重后的输入排列，每项有 `query`、`status` 和 `matches`。同名返回 `ambiguous` 和所有候选，查无此项返回 `not_found`。唯一匹配返回 `matched`，可能库存为零。各候选保留 `material_code`、`name`、`remark`、`total_quantity`、`location_count` 和 `locations`。库位记录有 `location_code`、`quantity`、`map_name`、`x`、`y`（米）、`heading_deg`（来源为 yaw，度）及 `height_mm`（来源为 height，毫米）。两个接口不保证同一时刻，库位数或库存汇总不一致时 `inventory_consistent=false`，禁止据此取料。接口读取失败不推断缺货。工具不预留、不扣减库存。
 
 `get_navigation_state` 经 `ctx.ego.navigation.readState` 调用独立只读连接，参考 NAVIS 的 `get_position` / `get_nav_status` 订阅 `/agx_smach_state`，同时读取 `/run_management/global_status`。`pose.x/y` 单位为米，`pose.heading_deg` 相对地图 +X、单位为度；`pose_valid=false` 时不能把坐标作为可靠定位。`scheduler_status` 和 `navigation_status.status` 分别保留两个状态层，`task.name` 使用列表任务的 `btName`，`progress_percent` 为设备报告的进度。`received_at_unix_s` 为各话题在本机的接收时间，不是传感器采集时间，两路数据不保证同一时刻。连接和认证另有短超时，`timeout_s` 限制等待反馈的时间；数据缺失或异常明确报失败，不返回伪造的零坐标。软件故障、禁用运动及运动进行中均可读取；读取失败不改变运动故障和最近动作结果，取消读取只释放读取连接。可在操作员对话中输入“读取底盘当前位置、朝向和导航状态，不要移动”。
 
@@ -245,7 +253,7 @@ Agent 按操作员下达任务后不再回复的方式工作。它根据本轮�
 
 内部步骤 `lateral_shift` 只发送车身横向速度，指令最高 0.2 m/s，接近目标时减速。横移途中速度反馈超过指令上限不会单独触发停车。横移不设固定距离上限，受声明的每段超时限制。当前 Ranger Mini 配置要求里程计与地图定位一致，按车体前伸 0.56 米、后伸和左右各 0.4 米加 0.13 米余量检查局部地图中沿途最近一米。横移检查底盘状态 `base_state` 和故障码 `fault_code`，不要求 `control_mode` 为 0。横移没有原生绕障，未知或非空栅格、反馈过期、偏离路径或持续无进展会中止组合。已发出横移时请求零速，连续读取静止轮速并复核地图位姿后才报告成功。网络中断时可能无法确认停车。
 
-工厂采集时底盘保持静止，抓取阶段保持升降高度。放料使用 [composite-skills](../../../../../dsh/packages/dsh-bundle-ego-real/skills/composite-skills/SKILL.md) 中的下放组合。Agent 按持物大小选择组合，调用一次 `run_composite_skill`。运行时并行发起升降至 150 mm 和加载对应的双臂姿态，保持夹爪目标。升降柱到位停稳、双臂关节到位后下发右爪打开指令，随后双臂归零并保持夹爪目标。两个驱动独立起步，中间轨迹与串行下放不同，程序不做碰撞规划。
+库房按单取料先查询库存并按需移动到库位。每次只取一个库存单位。从抓取到本件入框复核期间保持底盘静止，抓取阶段保持升降高度。放料使用 [composite-skills](../../../../../dsh/packages/dsh-bundle-ego-real/skills/composite-skills/SKILL.md) 中的下放组合。Agent 按持物大小选择组合，调用一次 `run_composite_skill`。运行时并行发起升降至 150 mm 和加载对应的双臂姿态，保持夹爪目标。升降柱到位停稳、双臂关节到位后下发右爪打开指令，随后双臂归零并保持夹爪目标。两个驱动独立起步，中间轨迹与串行下放不同，程序不做碰撞规划。
 
 主 Agent 在整段执行期间等待工具返回，结束后按 Task Context 复核。返回的 `steps` 包含各步参数和结果，`release_verified=false` 表示未验证实际释放。任一动作失败或缺少到位反馈时中止其余步骤，通知并行中的升降柱停止或双臂保持。运行时在驱动清理结束后释放运动权限，失败保留组合故障锁。已经下发的动作不会回滚。
 

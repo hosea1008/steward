@@ -73,6 +73,10 @@ def validate(value: dict) -> dict:
         for field in ('id', 'device'):
             _identifier(arm.get(field), f'arm.{field}')
         _text(arm.get('name'), 'arm.name')
+    if 'materials_url' in value:
+        _url(value['materials_url'], 'materials_url')
+        if urlsplit(value['materials_url']).query:
+            raise ValueError('materials_url 应为不含查询参数的服务地址')
     nav = value.get('navigation')
     if not isinstance(nav, dict):
         raise ValueError('navigation 必须为对象')

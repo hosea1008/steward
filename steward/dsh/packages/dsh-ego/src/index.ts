@@ -197,6 +197,23 @@ export interface EgoManipulation {
   zeroArms(request: ArmsZeroRequest, signal?: AbortSignal): Promise<JsonObject>
 }
 
+/** Read-only warehouse lookup, independent of motion permissions. */
+export interface EgoMaterials {
+  /** Look up warehouse locations independently of stock or material assignments.
+   * @param request - optional bin codes and an option to omit coordinates.
+   * @param signal - cancels the read when the calling turn stops.
+   * @returns Count, requested poses, unknown and ambiguous codes, or a read failure.
+   */
+  queryLocations(request: { location_codes?: readonly string[], count_only?: boolean }, signal?: AbortSignal): Promise<JsonObject>
+
+  /** Look up live stock and bin poses without reserving or consuming inventory.
+   * @param request - exact names or string codes, including leading zeros.
+   * @param signal - cancels the read when the calling turn stops.
+   * @returns Per-query matches with stock, attributes and map poses, or a read failure.
+   */
+  query(request: { queries: readonly string[] }, signal?: AbortSignal): Promise<JsonObject>
+}
+
 /** Read-only navigation telemetry; independent of permission to move the robot. */
 export interface EgoNavigation {
   /** Subscribe to current controller pose and navigation status without sending motion commands.
@@ -485,6 +502,8 @@ export class EgoError extends Error {
 export abstract class EgoService extends Service {
   /** Present only when the provider supports parameterized motion; consumers must check before registration. */
   readonly motion?: EgoMotion
+  /** Present only on providers offering live warehouse queries. */
+  readonly materials?: EgoMaterials
   /** Present only when the provider supports read-only navigation telemetry. */
   readonly navigation?: EgoNavigation
   /** Present only when the provider supports real-arm execution. */

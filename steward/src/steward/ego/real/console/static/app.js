@@ -58,7 +58,7 @@ function drawDevices(s) {
   if (!rows.length && selected()) for (const arm of selected().arms) rows.push({...arm, address: arm.device, status: 'unknown', detail: t('loadFirst')});
   $('devices').replaceChildren(...rows.map(row => {
     const n = el('div', 'device'), head = el('div', 'device-head', row.name);
-    head.append(el('span', `pill ${['available','reachable'].includes(row.status) ? 'good' : row.status === 'unavailable' ? 'bad' : ''}`, t(row.status)));
+    head.append(el('span', `pill ${['available','reachable','online'].includes(row.status) ? 'good' : row.status === 'unavailable' ? 'bad' : ''}`, t(row.status)));
     n.append(head, el('div', 'device-address', row.address), el('div', 'device-detail', row.detail)); return n;
   }));
 }
@@ -77,6 +77,25 @@ function resultSummary(result, status) {
       return [t('liftEncoder') + ' ' + result.height_mm + ' mm', result.speed_rpm + ' RPM',
         result.origin === 'homed_this_boot' && t('liftHomed'),
         result.fault_bits && t('liftFaultBits') + ' ' + result.fault_bits].filter(Boolean).join(' · ');
+    }
+    if (result.state === 'succeeded' && Number.isInteger(result.location_count)) {
+      const parts = [t('locationCount') + ' ' + result.location_count];
+      if (result.not_found?.length) parts.push(t('materialMissing') + ' ' + result.not_found.join('、'));
+      if (result.ambiguous?.length) parts.push(t('locationAmbiguous') + ' ' + result.ambiguous.join('、'));
+      if (result.locations?.length === 1) {
+        const p = result.locations[0];
+        parts.push(p.location_code, p.map_name, `(${p.x}, ${p.y}) m`, p.heading_deg + '°', p.height_mm + ' mm');
+      }
+      return parts.join(' · ');
+    }
+    if (result.state === 'succeeded' && Array.isArray(result.results) && result.results[0]?.matches) {
+      return result.results.map(item => {
+        const label = item.status === 'ambiguous' ? t('materialCandidates') : t('materialMissing');
+        if (item.status !== 'matched') return item.query + ' · ' + label;
+        const material = item.matches[0];
+        return material.name + ' ' + material.material_code + ' · ' +
+          (material.inventory_consistent ? t('materialStock') + ' ' + material.total_quantity : t('materialMismatch'));
+      }).join(' / ');
     }
     if (result.operation?.state === 'failed') return result.operation.error || t('failed');
     const observations = [result.arm_pose_error, result.observation_error].filter(Boolean);
@@ -128,7 +147,7 @@ const toolLabels = new Map(Object.entries({
   run_composite_skill: 'toolComposite', move_for_duration: 'toolTimedMove', wam_operate: 'toolWam', arms_zero: 'toolArmsZero',
   navigate_to_pose: 'toolNavigate', lift_move: 'toolLift', get_lift_state: 'toolLiftState', control_gripper: 'toolGripper',
   list_arms_positions: 'toolListArms', record_arms_position: 'toolRecordArms', load_arms_position: 'toolLoadArms',
-  clear_motion_fault: 'toolClearFault', get_navigation_state: 'toolNavigationState',
+  query_locations: 'toolLocations', query_materials: 'toolMaterials', clear_motion_fault: 'toolClearFault', get_navigation_state: 'toolNavigationState',
 }));
 function renderTools(agent) {
   const names = agent.motion?.tools || [], container = $('supported-tools'), signature = JSON.stringify(names);
@@ -336,6 +355,13 @@ function toolPurpose(entry) {
   const parts = [t(label)];
   if (parts[0] === name) return '';
   switch (name) {
+    case 'query_locations':
+      if (Array.isArray(args.location_codes)) parts.push(args.location_codes.join('、'));
+      if (args.count_only) parts.push(t('locationCount'));
+      break;
+    case 'query_materials':
+      if (Array.isArray(args.queries)) parts.push(args.queries.join('、'));
+      break;
     case 'run_composite_skill':
       parts.push(args.name);
       if ([args.x, args.y, args.heading_deg, args.height_mm].every(Number.isFinite))

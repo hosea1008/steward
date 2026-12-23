@@ -66,6 +66,7 @@
       "trend": 12
     }
   },
+  "materials_url": "http://192.168.8.183:7512",
   "navigation": {
     "http_url": "http://192.168.1.102/apiUrl",
     "websocket_url": "ws://192.168.1.102:9090",

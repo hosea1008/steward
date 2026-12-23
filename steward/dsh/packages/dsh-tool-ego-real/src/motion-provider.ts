@@ -1,7 +1,7 @@
 /** Console Motion HTTP adapter for ctx.ego; registering a provider does not register model tools. */
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import type { EgoManipulation, EgoMonitoring, EgoMotion, EgoNavigation, JsonObject } from '@steward/dsh-ego'
+import type { EgoMaterials, EgoManipulation, EgoMonitoring, EgoMotion, EgoNavigation, JsonObject } from '@steward/dsh-ego'
 import { EgoRuntimeClient, type Config as EgoClientConfig } from '@steward/dsh-ego-runtime-client'
 import { baseUrl, requestJson } from '@steward/http-json'
 
@@ -32,6 +32,7 @@ class MotionClient extends EgoRuntimeClient {
   readonly manipulation: EgoManipulation
   declare readonly monitoring?: EgoMonitoring
   readonly motion: EgoMotion
+  readonly materials: EgoMaterials
   readonly navigation: EgoNavigation
   private readonly endpoint: string
   private readonly token: string
@@ -46,6 +47,10 @@ class MotionClient extends EgoRuntimeClient {
     this.token = config.token
     if (config.monitoring) {
       this.monitoring = (tool, args, signal) => this.request('/monitor', { tool, arguments: args }, signal)
+    }
+    this.materials = {
+      queryLocations: (request, signal) => this.request('/query-locations', { arguments: request }, signal),
+      query: (request, signal) => this.request('/query-materials', { arguments: request }, signal),
     }
     this.navigation = {
       readState: (request, signal) => this.request('/navigation-state', { arguments: request }, signal),

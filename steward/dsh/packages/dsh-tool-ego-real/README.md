@@ -1,8 +1,8 @@
 # Real robot tools
 
-The default export and `./provider` implement the workstation admission API used by the native `ego-real` profile. `./motion` registers `run_composite_skill`, `get_navigation_state`, `navigate_to_pose`, `move_for_duration`, `get_lift_state`, `lift_move`, `wam_operate`, `arms_zero`, `control_gripper`, `record_arms_position`, `list_arms_positions`, `load_arms_position`, `clear_motion_fault`, `ego_state` and `body_stop` for the real console's native overlay. The model calls existing tools directly; registrations use the normal guarded tool pipeline and are disposed with their plugin.
+The default export and `./provider` implement the workstation admission API used by the native `ego-real` profile. `./motion` registers `query_locations`, `query_materials`, `run_composite_skill`, `get_navigation_state`, `navigate_to_pose`, `move_for_duration`, `get_lift_state`, `lift_move`, `wam_operate`, `arms_zero`, `control_gripper`, `record_arms_position`, `list_arms_positions`, `load_arms_position`, `clear_motion_fault`, `ego_state` and `body_stop` for the real console's native overlay. The model calls existing tools directly; registrations use the normal guarded tool pipeline and are disposed with their plugin.
 
-The console overlay loads `./motion-provider` as the `ctx.ego` provider and `./motion` as its tool consumer. Only the provider receives `endpoint`, a private `token`, and `timeoutMs`; the tool plugin has no connection configuration. The provider exposes the optional `EgoMotion`, `EgoNavigation` and `EgoManipulation` interfaces declared in `@steward/dsh-ego`, plus cached `summary` and turn-scoped `stop`. It reuses the Ego HTTP client base, but Motion does not implement the base client's other Ego API endpoints. The overlay disables the workstation provider and tools and does not load the simulation bundle. A provider registration alone exposes no model tools.
+The console overlay loads `./motion-provider` as the `ctx.ego` provider and `./motion` as its tool consumer. Only the provider receives `endpoint`, a private `token`, and `timeoutMs`; the tool plugin has no connection configuration. The provider exposes the optional `EgoMaterials`, `EgoMotion`, `EgoNavigation` and `EgoManipulation` interfaces declared in `@steward/dsh-ego`, plus cached `summary` and turn-scoped `stop`. It reuses the Ego HTTP client base, but Motion does not implement the base client's other Ego API endpoints. The overlay disables the workstation provider and tools and does not load the simulation bundle. A provider registration alone exposes no model tools.
 
 The console owns the loopback Motion runtime and passes connection settings in its per-turn overlay; neither the token nor device credentials are model parameters. Request aborts close the HTTP call, allowing the runtime to cancel the operation. An ambiguous transport failure must not be retried automatically. Tool results contain an execution `state`; the agent must check it before continuing dependent actions. The Motion runtime and the workstation Runtime remain separate execution owners; using `ctx.ego` does not merge their locks, jobs or control leases.
 
@@ -28,6 +28,12 @@ Build with `pnpm --dir steward/dsh run build` from the repository root. The reco
 在 `steward/dsh` 下运行 `pnpm run build`，再运行 `node --test test/ego-motion-service.test.mjs test/ego-motion.test.mjs test/ego-real.test.mjs`。测试环境的 PATH 需要包含 pnpm 和 Python 3.11+；控制台与运动运行时的 Python 回归测试位于 `steward/tests/test_real_console.py` 和 `steward/tests/test_real_motion.py`。
 
 Task context is managed by the [console](../../../src/steward/ego/real/console/README.md#task-context-的保存和发送), not by individual tools. Each turn includes the saved snapshot as logged user data, including an explicit empty value after clearing it. Tool descriptions stay generic so the same tool can act on different operator-provided contexts.
+
+## 库位与物料查询
+
+`query_locations` 经 `ctx.ego.materials.queryLocations` 和私有 `/query-locations` 直接读取库位接口。支持无参数列出全部、只统计数量及按库位编号批量查询。空库位也有位姿，查询本身不发起导航。
+
+`query_materials` 通过 `ctx.ego.materials.query` 和私有 `/query-materials` 读取当前配置的物料系统。驱动按编码关联库存与库位，不选择抓取动作。只读请求支持取消，禁用运动或故障锁定时也能查询。按单取料、规格选择和逐件计数由 Task Context 说明。结果字段与库存一致性见[控制台指南](../../../src/steward/ego/real/console/README.md)，接口联调测试在 `tests/test_real_materials.py`。
 
 ## 自动执行组合技能
 

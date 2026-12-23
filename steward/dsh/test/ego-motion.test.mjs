@@ -11,7 +11,7 @@ import { promisify } from 'node:util'
 import { launchProfile } from './profile-test.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
-const toolNames = ['arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_lift_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'run_composite_skill', 'skill', 'wam_operate', 'monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait', 'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish'].sort()
+const toolNames = ['query_locations', 'query_materials', 'arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_lift_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'run_composite_skill', 'skill', 'wam_operate', 'monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait', 'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish'].sort()
 const jpeg = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAgACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ/AAAAAAAB//9k='
 const gripperResult = {state: 'succeeded', side: 'right', action: 'open', gripper_targets_um: {right: 100000},
   commanded_sides: ['right'], arrival_checked: false, physical_result: 'unverified'}
@@ -53,6 +53,11 @@ test('console native calls carry tool descriptions and the saved context on ever
         : body.tool === 'run_composite_skill' && body.arguments.name === 'move_to_target' ? {state: 'succeeded', name: 'move_to_target'}
         : body.tool === 'run_composite_skill' ? { state: 'succeeded', name: body.arguments.name, release_verified: false }
         : body.tool === 'control_gripper' ? gripperResult
+        : req.url === '/query-locations' ? {state: 'succeeded', location_count: 1, not_found: [], ambiguous: [],
+          locations: [{location_code: '库位11', map_name: 'fixture-map', x: 2, y: -1, heading_deg: 75, height_mm: 250}]}
+        : req.url === '/query-materials' ? {state: 'succeeded', results: [{query: '001', status: 'matched',
+          matches: [{material_code: '001', name: '样品', remark: '袋装', total_quantity: 2, inventory_consistent: true,
+            location_count: 1, locations: [{location_code: 'A01', quantity: 2, map_name: 'fixture-map', x: 2, y: -1, heading_deg: 75, height_mm: 250}]}]}]}
         : req.url === '/list-arms-positions' ? poseList
         : req.url === '/lift-state' ? liftFeedback
         : req.url === '/navigation-state' ? navigationFeedback : body.tool === 'load_arms_position' ? {state: 'succeeded', arrival_confirmed: true} : body.tool === 'move_for_duration' ? timedMoveFeedback : { state: 'succeeded', mode: 'fake' }))
@@ -68,8 +73,8 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.deepEqual(request.tools.map(t => t.function.name).sort(), toolNames)
       const step = modelRequests.length
       modelRequests.push(request)
-      assert.ok(step <= 30)
-      const effort = step < 15 ? 'low' : step < 17 ? undefined : step < 30 ? 'max' : 'high'
+      assert.ok(step <= 32)
+      const effort = step < 15 ? 'low' : step < 17 ? undefined : step < 32 ? 'max' : 'high'
       assert.equal(request.thinking.type, effort ? 'enabled' : 'disabled')
       assert.equal(request.reasoning_effort, effort)
       const currentUser = request.messages.filter(m => m.role === 'user' && typeof m.content === 'string'
@@ -88,9 +93,9 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.match(system, /操作员下达指令后不会再回复/)
       assert.match(system, /避免重复查询/)
       assert.match(system, /明确抓空，仅按技能的重试条件自主决定/)
-      assert.match(system, /工厂采集默认在当前工位进行/)
+      assert.match(system, /库房按单取料先用 query_materials/)
       assert.match(system, /原地下放入框/)
-      assert.match(system, /不得为此导航或后退/)
+      assert.match(system, /不得为了入框导航或后退/)
       assert.match(system, /入框时按 composite-skills 调整升降/)
       assert.match(JSON.stringify(request.messages), /真机组合技能/)
       assert.doesNotMatch(system, /右臂下放[大小]物体姿态|入框后.*自动归零/)
@@ -137,8 +142,12 @@ test('console native calls carry tool descriptions and the saved context on ever
       calls[25] = { name: 'get_lift_state', arguments: {} }
       calls[26] = { name: 'skill', arguments: {name: 'composite-skills'} }
       calls[27] = { name: 'run_composite_skill', arguments: {name: 'fixture_open'} }
-      calls[28] = { name: 'run_composite_skill', arguments: {name: 'move_to_target', x: 2, y: -1, heading_deg: 75, height_mm: 250} }
-      if (step === 29) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /move_to_target/)
+      calls[28] = { name: 'query_materials', arguments: {queries: ['001']} }
+      calls[29] = { name: 'query_locations', arguments: {location_codes: ['库位11']} }
+      calls[30] = { name: 'run_composite_skill', arguments: {name: 'move_to_target', x: 2, y: -1, heading_deg: 75, height_mm: 250} }
+      if (step === 29) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /A01.*heading_deg.*height_mm/)
+      if (step === 30) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /库位11.*heading_deg.*height_mm/)
+      if (step === 31) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /move_to_target/)
       if (step === 28) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /release_verified/)
       if (step === 27) {
         const skill = JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1))
@@ -207,18 +216,20 @@ test('console native calls carry tool descriptions and the saved context on ever
     'http://127.0.0.1:' + runtime.address().port, 'http://127.0.0.1:' + gateway.address().port,
   ], { env: { ...env, PYTHONPATH: join(root, 'src') }, timeout: 75000 }).catch(error => { throw failure || error })
   if (failure) throw failure
-  assert.equal(modelRequests.length, 31)
-  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'observe_robot', 'wam_finish', 'wam_status', 'observe_robot', '/lift-state', 'run_composite_skill', 'run_composite_skill'])
+  assert.equal(modelRequests.length, 33)
+  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'observe_robot', 'wam_finish', 'wam_status', 'observe_robot', '/lift-state', 'run_composite_skill', '/query-materials', '/query-locations', 'run_composite_skill'])
   const transcript = JSON.parse(stdout)
   assert.equal(transcript.first.agents.robot.sessionId, transcript.second.agents.robot.sessionId)
   assert.notEqual(transcript.second.agents.robot.sessionId, transcript.third.agents.robot.sessionId)
-  const snapshot = { thinkingByTurn: [0, 15, 17, 30].map(i => modelRequests[i].reasoning_effort || 'off'),
+  const snapshot = { thinkingByTurn: [0, 15, 17, 32].map(i => modelRequests[i].reasoning_effort || 'off'),
     toolDefinitions: modelRequests[0].tools.map(t => t.function), requests,
     toolCalls: transcript.first.messages.filter(e => e.role === 'tool').map(e => ({ tool: e.tool, input: e.input, status: e.status })),
     gripperResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'control_gripper').text),
     poseListResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'list_arms_positions').text),
     timedMoveResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'move_for_duration').text),
     compositeSkill: transcript.third.messages.find(e => e.role === 'tool' && e.tool === 'skill').input,
+    locationsResult: JSON.parse(transcript.third.messages.find(e => e.tool === 'query_locations').text),
+    materialsResult: JSON.parse(transcript.third.messages.find(e => e.tool === 'query_materials').text),
     liftResult: JSON.parse(transcript.third.messages.find(e => e.tool === 'get_lift_state').text),
     navigationResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'get_navigation_state').text),
     answers: transcript.second.messages.filter(e => e.role === 'assistant').map(e => e.text),

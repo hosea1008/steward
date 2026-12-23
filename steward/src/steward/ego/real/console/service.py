@@ -10,6 +10,7 @@ import threading
 import time
 
 from steward.net import HttpError
+from ..drivers import materials
 from .adapters import BOOT_ADAPTERS, arm_device, fetch, read_json
 
 
@@ -85,6 +86,13 @@ class Console:
                 if self.cancel.is_set():
                     return
                 self.devices = devices
+                if 'materials_url' in config:
+                    self.devices.append(dict(id='materials', name='物料系统', address=config['materials_url'],
+                                             status='unknown', detail='检查库存与库位接口'))
+                    reader = threading.Thread(target=self._materials_health, args=(config,),
+                                              name='real-materials-health', daemon=True)
+                    self.readers.append(reader)
+                    reader.start()
                 if self.agent_factory:
                     self.agent = self.agent_factory(config, self.emit)
                 for camera in config['cameras']:
@@ -108,6 +116,26 @@ class Console:
             agent = self.agent
             if agent:
                 agent.stop()
+
+    def _materials_health(self, config):
+        """Poll both warehouse endpoints independently so timeouts cannot age camera health."""
+        while not self.cancel.is_set():
+            try:
+                records = materials.catalog(config, self.cancel.is_set)
+                status = 'online'
+                detail = f"库存与库位接口在线，{len(records)} 个物料编码"
+                if any(not item['inventory_consistent'] for item in records.values()):
+                    detail += '，部分库存与库位不一致'
+            except Exception as exc:
+                status, detail = 'unavailable', str(exc)
+            with self.lock:
+                if self.cancel.is_set():
+                    return
+                for i, device in enumerate(self.devices):
+                    if device['id'] == 'materials' and (device['status'], device['detail']) != (status, detail):
+                        self.devices[i] = dict(device, status=status, detail=detail)
+                        self.emit('DEBUG' if status == 'online' else 'WARNING', 'materials', '物料系统', self.devices[i])
+            self.cancel.wait(config['health_interval_s'])
 
     def _health(self, config):
         arms = {arm['id']: arm_device(arm) for arm in config['arms']}

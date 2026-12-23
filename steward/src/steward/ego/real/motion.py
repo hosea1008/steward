@@ -16,7 +16,7 @@ from steward.net import CancellableHandler, HttpError, JsonServer
 from . import composite, monitoring, observation
 from .token_usage import TokenUsage
 from .lift_origin import LiftOrigin
-from .drivers import arm_position, arm_restore, arm_zero
+from .drivers import arm_position, arm_restore, arm_zero, materials
 from .drivers.navigation import (Navigation, NavigationError, LINEAR_SPEED_M_S, ANGULAR_SPEED_RAD_S,
                                  MAX_LINEAR_SPEED_M_S, MAX_ANGULAR_SPEED_RAD_S)
 from .drivers.lift import LiftController, LiftError
@@ -117,6 +117,10 @@ class Motion:
                 b, lambda: self.execute(b.get('tool'), b.get('arguments'), gone))),
             ('POST', '/stop'): lambda q, b: self._request(b, self.stop),
             ('POST', '/clear-fault'): lambda q, b: self._request(b, lambda: self.clear_fault(b.get('arguments'))),
+            ('POST', '/query-locations'): CancellableHandler(lambda q, b, gone: self._request(
+                b, lambda: self.query_locations(b.get('arguments'), gone))),
+            ('POST', '/query-materials'): CancellableHandler(lambda q, b, gone: self._request(
+                b, lambda: self.query_materials(b.get('arguments'), gone))),
             ('POST', '/navigation-state'): CancellableHandler(lambda q, b, gone: self._request(
                 b, lambda: self.read_navigation_state(b.get('arguments'), gone))),
             ('POST', '/lift-state'): CancellableHandler(lambda q, b, gone: self._request(
@@ -149,7 +153,7 @@ class Motion:
                                'lift_rpm': LiftController.DEFAULT_SPEED_RPM,
                                'max_lift_rpm': LiftController.MAX_SPEED_RPM, 'lift_height_mm': [0, 750]},
                     'monitoring': self.task.status() if self.task else None,
-                    'tools': [*monitoring.TOOLS, composite.TOOL, 'navigate_to_pose', 'lift_move', 'get_lift_state', 'clear_motion_fault', 'get_navigation_state', 'wam_operate', 'arms_zero', 'control_gripper', 'record_arms_position', 'list_arms_positions', 'load_arms_position', 'move_for_duration'],
+                    'tools': [*monitoring.TOOLS, composite.TOOL, 'query_materials', 'query_locations', 'navigate_to_pose', 'lift_move', 'get_lift_state', 'clear_motion_fault', 'get_navigation_state', 'wam_operate', 'arms_zero', 'control_gripper', 'record_arms_position', 'list_arms_positions', 'load_arms_position', 'move_for_duration'],
                     'lift_origin': self.lift_origin.snapshot(),
                     'lift_home': 'explicit only; use lift_origin for this boot unless the motor separately lost power'}
 
@@ -157,6 +161,37 @@ class Motion:
         """Assign a new fault identity under the runtime lock, rejecting stale recovery requests."""
         self.fault, self.fault_id = fault, secrets.token_urlsafe(12)
         self.fault_tool = tool
+
+    def query_materials(self, args, peer_gone=lambda: False):
+        """Query inventory by exact code or name."""
+        return self._warehouse_read('物料查询', materials.query, materials.resolve(args), peer_gone)
+
+    def query_locations(self, args, peer_gone=lambda: False):
+        """Query bin coordinates or count without consulting inventory."""
+        return self._warehouse_read('库位查询', materials.query_locations, materials.resolve_locations(args), peer_gone)
+
+    def _warehouse_read(self, label, read, queries, peer_gone):
+        """Own a turn-scoped read without changing motion results or fault state."""
+        cancelled, done = threading.Event(), threading.Event()
+        with self.lock:
+            if self.closed or not self.accepting or self.cancel.is_set():
+                raise HttpError(409, '当前会话未接受' + label)
+            self.readers[cancelled] = done
+        try:
+            if 'materials_url' not in self.config:
+                raise ValueError('当前真机未配置物料系统')
+            result = read(self.config, queries, lambda: cancelled.is_set() or peer_gone())
+            if cancelled.is_set() or peer_gone():
+                raise InterruptedError(label + '已取消')
+        except (ValueError, OSError, OverflowError) as exc:
+            result = dict(state='failed', error=str(exc))
+        finally:
+            with self.lock:
+                del self.readers[cancelled]
+                done.set()
+        self.emit('INFO' if result['state'] == 'succeeded' else 'ERROR', 'materials', label,
+                  dict(queries=queries, state=result['state'], error=result.get('error')))
+        return result
 
     def list_arms_positions(self, args, peer_gone=lambda: False):
         """Inspect the configured pose directory without device access or motion state changes."""
