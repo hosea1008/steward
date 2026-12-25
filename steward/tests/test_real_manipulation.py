@@ -11,7 +11,7 @@ import pytest
 
 from steward.ego.real.console.config import DEFAULT_CONFIG_DIR, load_configs
 from steward.ego.real.console.skills import SkillCatalog, SKILL_DIR
-from steward.ego.real.drivers import arm_worker, arm_zero, veomni, wam
+from steward.ego.real.drivers import arm_worker, arm_zero, veomni_script, wam
 from steward.ego.real.drivers.manipulation import ArmWorker, resolve
 from steward.ego.real.motion import Motion
 from steward.net import HttpError
@@ -186,7 +186,7 @@ def test_factory_skill_policy_and_budgets():
     catalog = SkillCatalog(SKILL_DIR)
     try:
         body=catalog.detail('factory-wam-operation')['text']
-        assert 'max_chunks' in body and '网页已保存的配置' in body
+        assert 'max_chunks' in body and '推理客户端配置' in body
         assert [line for line in body.splitlines() if line.startswith('| 抓取')] == [
             '| 抓取大件物料 | use the right arm to pick up the edge of the large plastic bag from the box in the top center | 128 |',
             '| 抓取小件物料 | use the right arm to pick up the edge of the small plastic bag from the box in the bottom center | 128 |',
@@ -228,13 +228,13 @@ class C_PiperInterface_V2:
     assert json.loads((Path(result['log_dir'])/'request.json').read_text())['arguments']==args
 
 
-def test_only_prompt_and_chunk_limit_are_forwarded_to_the_website():
+def test_only_prompt_and_chunk_limit_are_forwarded_to_the_client():
     assert resolve('wam_operate', WAM) == WAM
     for bad in ({}, {'prompt': 'x'*8001}, dict(WAM, max_chunks=10001), {'prompt': 'x'}, dict(WAM, timeout_s=600)):
         with pytest.raises(HttpError):
             resolve('wam_operate', bad)
     deployment = config()['wam']
-    assert wam.adapter(deployment) is veomni
+    assert wam.adapter(deployment) is veomni_script
     with pytest.raises(ValueError, match='wam.adapter'):
         wam.adapter(dict(deployment, adapter='cosmos-piper-v2'))
 

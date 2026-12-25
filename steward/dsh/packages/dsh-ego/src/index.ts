@@ -71,7 +71,7 @@ export interface ClearMotionFaultRequest {
 }
 
 /**
- * Real WAM requests replace only the prompt and chunk limit in the website's saved configuration.
+ * Real WAM requests supply the prompt and chunk limit to the configured client.
  */
 export interface WamOperateRequest {
   prompt: string

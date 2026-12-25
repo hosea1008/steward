@@ -9,8 +9,8 @@ export const name = 'steward-tool-ego-motion'
 export const inject = ['ego', 'tools', 'llm', 'attachments']
 
 const wamParameters = {
-  prompt: { type: 'string', required: true, description: 'Exact instruction from the operation skill, 1–8000 characters. Replaces the saved Cobot Magic prompt.' },
-  max_chunks: { type: 'integer', required: true, description: 'Copy the operator-defined limit from the same skill row, 1–10000. Replaces the website chunk limit. Other settings stay unchanged.' },
+  prompt: { type: 'string', required: true, description: 'Exact instruction from the operation skill, 1–8000 characters.' },
+  max_chunks: { type: 'integer', required: true, description: 'Copy the operator-defined limit from the same skill row, 1–10000.' },
 } as const
 
 const schema = { type: 'json' } as const
@@ -158,7 +158,7 @@ export function apply(ctx: Context): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'wam_operate',
-    description: 'Blocking WAM execution, only for explicitly unmonitored requests. For monitored work use wam_start. Moves real arms using the saved website settings without navigation or automatic zero. Execution cannot verify grasp or release. Never retry failures.',
+    description: 'Blocking WAM execution, only for explicitly unmonitored requests. For monitored work use wam_start. Moves real arms using the configured client without navigation or automatic zero. Execution cannot verify grasp or release. Never retry failures.',
     parameters: wamParameters, output, execute: async (args, exec) => json(await manipulation.operateWam(args, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
@@ -223,13 +223,13 @@ function registerMonitoring(ctx: Context, monitor: EgoMonitoring): void {
     }, exec.signal), true),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'wam_start', description: 'Start real dual-arm WAM execution at the current pose using the saved website settings. Load the operation skill and configure observation first. Returns operation_id immediately. Use monitor_wait next. No other motion until terminal. No automatic retry, zero or release.',
+    name: 'wam_start', description: 'Start real dual-arm WAM execution at the current pose using the configured client. Load the operation skill and configure observation first. Returns operation_id immediately. Use monitor_wait next. No other motion until terminal. No automatic retry, zero or release.',
     parameters: wamParameters, output, execute: async (args, exec) => json(await monitor('wam_start', args, exec.signal)),
   })))
   for (const name of ['wam_status', 'wam_finish'] as const) {
     ctx.effect(() => ctx.tools.register(defineTool({
       name, description: name === 'wam_status' ? 'Read WAM chunk progress and terminal result without waiting.'
-        : 'Ask the website to stop the active client immediately, possibly within a chunk. Wait until terminal before proceeding. Does not verify grasp. For emergency cancellation use body_stop.',
+        : 'Request immediate termination of this operation’s client, possibly within a chunk. Wait until terminal before proceeding. Does not verify grasp. For emergency cancellation use body_stop.',
       parameters: { operation_id: operation }, output, execute: async (args, exec) =>
         json(await monitor(name, { operation_id: wamId(args.operation_id) }, exec.signal)),
     })))

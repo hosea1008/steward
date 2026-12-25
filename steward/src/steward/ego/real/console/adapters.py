@@ -65,14 +65,27 @@ def boot_cobot_magic(config: dict, emit) -> list[dict]:
     wam = config['wam']
     driver = adapter(wam)
     name = driver.NAME
+    scripted = wam['adapter'] == 'veomni-script'
+    address = wam['client_script'] if scripted else wam['api_url']
     try:
-        driver.ready(read_json(wam['api_url'].rstrip('/') + '/status', config['request_timeout_s']))
-        status, detail = 'reachable', '网页推理服务已就绪，执行时沿用网页保存的配置'
+        if scripted:
+            if not Path(address).is_file():
+                raise ValueError('找不到 Piper 推理启动脚本')
+            status, detail = 'available', '本地推理脚本可用，未验证模型服务'
+            if wam.get('api_url'):
+                # The optional website probe is informational only. Execution needs no website API.
+                service = read_json(wam['api_url'].rstrip('/') + '/status', config['request_timeout_s'])
+                if service['server']['ready'] is not True:
+                    raise ValueError('网站报告模型服务未就绪')
+                status, detail = 'reachable', '网站报告模型服务就绪，推理由本地脚本启动'
+        else:
+            driver.ready(read_json(address.rstrip('/') + '/status', config['request_timeout_s']))
+            status, detail = 'reachable', '网页推理服务已就绪，执行时沿用网页保存的配置'
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         status, detail = 'unavailable', str(exc)
-    item = dict(id='wam', name=name, address=wam['api_url'], status=status, detail=detail)
+    item = dict(id='wam', name=name, address=address, status=status, detail=detail)
     devices.append(item)
-    emit('DEBUG' if status == 'reachable' else 'WARNING', 'device', name + '：' + detail, item)
+    emit('DEBUG' if status != 'unavailable' else 'WARNING', 'device', name + '：' + detail, item)
     return devices
 
 

@@ -62,6 +62,6 @@ STEWARD_TEST_REAL_SKILL=1 STEWARD_PYTHON=python3 node --test steward/dsh/test/eg
 
 评估覆盖正负 Y 方向、同 X、同位置但需朝向调整、首段失败、定位无效和仅规划任务。通过这些检查不等于已经完成真机路径验收。
 
-[factory-wam-operation](skills/factory-wam-operation/SKILL.md) 由操作员逐行维护任务名、英文 prompt 和 max_chunks。Agent 按同一行传递指令与上限，其他推理参数由 Cobot Magic 网页管理。监控支持提前结束，随后按组合技能放料并按 Task Context 收尾。
+[factory-wam-operation](skills/factory-wam-operation/SKILL.md) 由操作员逐行维护任务名、英文 prompt 和 max_chunks。Agent 按同一行传递指令与上限，其他推理参数由 Piper 客户端配置。监控支持提前结束，随后按组合技能放料并按 Task Context 收尾。
 
 控制台支持直接编辑并保存已有 skill 的完整文件。`SkillCatalog.save` 校验正文和 frontmatter、比较编辑基线与磁盘内容，并原子替换源文件；`RealChat.save_skill` 在任务锁内拒绝忙碌时修改。成功后下一轮重建原生技能目录快照，并在正常会话日志中写入技能版本更新提示，要求模型重新加载。文件名和 frontmatter 的 `name` 不允许通过网页重命名。新增文件或外部修改仍需重新连接配置；网页冲突和保存错误保留草稿供核对。

@@ -165,20 +165,24 @@ def _vision_table(counts):
     return '\n'.join(rows)
 
 
-def _videos(operations, per_operation):
+def _camera_links(cameras):
     labels = {'head': '头部', 'left_wrist': '左腕', 'right_wrist': '右腕'}
+    links = []
+    for cam, meta in cameras.items():
+        name = _plain(labels.get(cam, cam))
+        if meta.get('file'):
+            link = quote(meta['file'], safe='')
+            links.append(f"[{name} · {meta['frames']} 帧](./{link})")
+        else:
+            links.append(f'{name} · 无视频')
+    return '　·　'.join(links)
+
+
+def _videos(operations, per_operation):
     for index, op in enumerate(operations, 1):
         yield f"### {index:02} · {_plain(op['task'])}"
         yield f"{_clock(op['started_at'])} → {_clock(op['ended_at'])} · {op['duration_s']:.2f} s"
-        links = []
-        for cam, meta in op['cameras'].items():
-            name = _plain(labels.get(cam, cam))
-            if meta.get('file'):
-                link = quote(meta['file'], safe='')
-                links.append(f"[{name} · {meta['frames']} 帧](./{link})")
-            else:
-                links.append(f'{name} · 无视频')
-        yield '　·　'.join(links)
+        yield _camera_links(op['cameras'])
         if per_operation[index - 1]:
             yield _vision_table(per_operation[index - 1])
         yield _details('WAM 指令、执行结果与录像详情', _code(op))
@@ -190,6 +194,8 @@ def render_turn(record, json_file):
     state = '已停止' if record['stopped'] else '本轮已结束'
     sections = ['# 操作员会话', f"**{state}**　{_clock(start, date=True)} → {_clock(end)} · {end-start:.2f} s",
                 f"会话 `{record['session_id'] or '—'}`　·　[原始 JSON](./{quote(json_file)})"]
+    if record.get('cameras'):
+        sections += ['## 全程录像', _camera_links(record['cameras'])]
     if record['recording_errors']:
         sections.append('> **录制异常**\n' + '\n'.join('> - ' + _plain(e) for e in record['recording_errors']))
     overall, per_operation = _vision_counts(record)

@@ -18,12 +18,13 @@
 
 每条开启录制的指令独占一个目录，默认位于 `steward/var/dsh/ego-real-console/recordings/<本轮指令首行>_YYYYMMDD-HHMMSS-微秒/`。时间取控制台主机收到指令时的本地时间。即使同一会话重复发送相同指令，也会分开保存。路径分隔符等字符会替换，长名称会截断，命名冲突时追加序号。自定义 `--dsh-home` 时使用该目录下的 `recordings/`。页面显示录制状态，悬停可查看完整路径。录制只保存在控制台主机上，不自动清理。
 
-每轮目录内有一个 JSON 和一个同名 Markdown 文件，以及该轮各次 WAM 的视频。文件按会话实际轮次编号，未开启录制的轮次会跳过。
+每轮目录内有一个 JSON 和一个同名 Markdown 文件，以及三路全程视频和该轮各次 WAM 的三路分段视频。文件按会话实际轮次编号，未开启录制的轮次会跳过。
 
-- `turn-0001.md` 按时间展示操作员指令、Thinking、工具调用、Agent 回复和系统消息。可展开长 Thinking、调用参数和返回详情。每次 WAM 都有独立的三路视频相对链接，复制整个目录即可保留关联。“本轮视觉调用”按 `monitor_wait`、`observe_robot` 及各服务的 `analyze_scene` 列出调用次数、失败或未返回次数、返回的图片条目数和 Token 归属。每次 WAM 下方另列该操作的统计，优先按操作 ID 关联，没有 ID 时按调用发起时间归入对应操作。操作前后的独立观察只计入本轮。录像帧、历史图片重传和后台定时推理不计入工具调用表。文末列出本轮及截至本轮的会话累计 Token 用量。
+- `turn-0001.md` 按时间展示操作员指令、Thinking、工具调用、Agent 回复和系统消息。可展开长 Thinking、调用参数和返回详情。全程录像和每次 WAM 的分段录像都有独立的三路视频相对链接，复制整个目录即可保留关联。“本轮视觉调用”按 `monitor_wait`、`observe_robot` 及各服务的 `analyze_scene` 列出调用次数、失败或未返回次数、返回的图片条目数和 Token 归属。每次 WAM 下方另列该操作的统计，优先按操作 ID 关联，没有 ID 时按调用发起时间归入对应操作。操作前后的独立观察只计入本轮。录像帧、历史图片重传和后台定时推理不计入工具调用表。文末列出本轮及截至本轮的会话累计 Token 用量。
 - `turn-0001.json` 包含本轮起止时间、停止标记、消息原文、工具名、入参、完整返回、调用和返回时间、能与界面匹配的 Thinking 及其时间。时间字段用 Unix 秒。每轮结束写入 `token_usage`（本轮）和 `session_token_usage`（截至本轮的会话累计，含未开启录制的轮次）。两者均含主 Agent、监控 Agent 及合计的输入、输出、总量。缺失时查看 `partial` 和 `missing`。
-- 每次 WAM 运行独立生成 `任务名_YYYYMMDD-HHMMSS-微秒_相机名.mp4`。三路共享同一主机本地开始时间，分别为 `head`、`left_wrist`、`right_wrist`。优先按当前 `factory-wam-operation` 表格中的 prompt 匹配任务名，未匹配时使用 prompt。每轮 JSON 的 `wam` 数组关联操作 ID、实际起止时间、执行结果与各路文件。无 WAM 时不生成视频。
-- 录制跟随 WAM 执行线程，覆盖异步 `wam_start` 和同步 `wam_operate`。复用控制台在线 JPEG 快照，按接收时间编码 H.264，当前配置每路约 10 帧/秒。视频编码在独立线程运行，队列满时丢帧并计数。无法启动录制时不发送该轮指令。运行中缺失相机或编码失败时保留其余记录，界面和 `recording_errors` 报告异常。强制杀进程可能丢失尚未写完的本轮记录。
+- 从发送指令到本轮结束或停止，分别保存 `turn-0001_head.mp4`、`turn-0001_left_wrist.mp4` 和 `turn-0001_right_wrist.mp4`。没有调用 WAM 的轮次也录制三路全程视频。JSON 顶层的 `cameras` 按相机记录文件名、帧数、丢帧数和相对本轮开始的首末帧时间（毫秒）。
+- 每次 WAM 运行独立生成 `任务名_YYYYMMDD-HHMMSS-微秒_相机名.mp4`。三路共享同一主机本地开始时间，分别为 `head`、`left_wrist`、`right_wrist`。优先按当前 `factory-wam-operation` 表格中的 prompt 匹配任务名，未匹配时使用 prompt。每轮 JSON 的 `wam` 数组关联操作 ID、实际起止时间、执行结果与各路文件。
+- 分段录像跟随 WAM 执行线程，覆盖异步 `wam_start` 和同步 `wam_operate`。全程与分段录像复用控制台在线 JPEG 快照，按接收时间编码 H.264，当前配置每路约 10 帧/秒。视频编码在独立线程运行，队列满时丢帧并计数。无法启动录制时不发送该轮指令。运行中缺失相机或编码失败时保留其余记录，界面和 `recording_errors` 报告异常。强制杀进程可能丢失尚未写完的本轮记录。
 
 操作员对话顶部的“思考”下拉框控制主 Agent 的 DeepSeek Flash 推理档位，可选关闭、低、高、最高。加载真机配置时默认选低（`low`）。空闲时切换，下一轮生效，刷新页面或新建会话保留当前连接的选择。主 Agent 自己看图时也使用该档位。独立 DeepSeek 视觉分析请求始终关闭思考。
 
@@ -73,7 +74,7 @@ Steward 仅对处于电子急停的从臂发送复位，复位后等待 2.5 秒�
 | `move_for_duration` | `direction`、`duration_s`；可选 `speed` | 底盘按自身坐标系定时移动；默认速度 0.2，上限 0.5，到时发送零速度 |
 | `get_lift_state` | 无参数 | 只读查询升降柱编码器高度（mm）、转速、电流、上下限位和故障位 |
 | `lift_move` | `action: "height"`、`height_mm`（整数 0–750）、`timeout_s`；或者 `action: "home"`、`timeout_s`。两种动作均可选 `speed_rpm`（整数 1–1000，默认 900） | height 是绝对高度；home 真实向下运行至限位并归零，不能带 height_mm；不会自动 home |
-| `wam_operate` | `prompt`、`max_chunks` | 按网页已保存的其他配置执行双臂操作，等待结果，不自动归零 |
+| `wam_operate` | `prompt`、`max_chunks` | 按脚本指定的客户端配置执行双臂操作，等待结果，不自动归零 |
 | `control_gripper` | `side` 为 `left`、`right` 或 `both`，`action` 为 `open` 或 `close`，均必填 | 单独开闭选中的夹爪，不移动关节，不等待开合到位 |
 | `record_arms_position` | `name`、`comment`（均必填） | 仅采集并保存一组双臂姿态，同名报错，不覆盖 |
 | `list_arms_positions` | 无 | 查询当前真机已保存的姿态及录制参数，不连接设备 |
@@ -178,7 +179,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 | 当前工具 | 人工停止处理 |
 | --- | --- |
-| `wam_start`、`wam_operate` | 请求 Cobot Magic 网页停止当前客户端并检查退出状态。只停止后续动作下发，不发电子急停，不保证物理停稳。 |
+| `wam_start`、`wam_operate` | 向本次启动的 Piper 客户端发送 SIGTERM 并检查退出状态。停止后续指令下发，不发电子急停，无法据此确认物理停稳。 |
 | `run_composite_skill` | 中断进行中的各设备动作并取消剩余步骤。已经发出的开爪指令无法撤回。停止后检查 `steps` 中各设备反馈。 |
 | `load_arms_position`、`arms_zero` | 中断插值或归零。对已经下发过关节目标的手臂，读取新的双臂 CAN 反馈，用实测关节角覆盖原目标，连续检查 5 次反馈，容差 1°。不改变夹爪目标。反馈缺失、保持失败或无法确认时，机械臂可能继续运动。 |
 | `control_gripper` | 阻止尚未下发的开合动作。已经发出的单次指令无法撤回。 |
@@ -187,7 +188,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 | `lift_move` | 请求停止，检查连续两次零转速反馈。 |
 | 只读工具和监控 | 取消本轮读取和等待，同时停止当前仍在后台运行的 WAM。 |
 
-人工停止会中止本轮并保留故障。Agent 的 `wam_finish` 用于正常提前结束并复核结果。WAM 取消、超时或通信失败时会请求网页停止，无法确认时必须检查现场和网页客户端。停止依赖浏览器、网络和驱动响应，不能替代硬件急停。双臂使能按钮独立于 Agent 回合。
+人工停止会中止本轮并保留故障。Agent 的 `wam_finish` 用于正常提前结束并复核结果。WAM 取消或超时时会终止本次脚本进程，退出状态不明时必须检查现场和客户端日志。停止依赖浏览器、网络和驱动响应，不能替代硬件急停。双臂使能按钮独立于 Agent 回合。
 
 ### 工具和观测
 
@@ -196,7 +197,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 - `observe_robot` 查看最新画面或按 `event_id` 和 `offset_s` 回看。相机 ID 用逗号分隔，例如 `head,right_wrist`。每路最多保留 80 张 JPEG，时间依据主机接收时刻。选择离目标时间 0.5 秒以内的帧，各路接收时间差最多 0.35 秒。相机离线、画面过期、重复帧持续超过配置时限或时间差过大会拒绝观测。快照接口没有曝光时间，无法证明传感器同步。
 - `analyze_scene` 向指定的视觉后端请求一次独立观察。可用 `STEWARD_LOCAL_VLM_BASE_URL` 和 `STEWARD_LOCAL_VLM_MODEL` 注册兼容 OpenAI Chat Completions 的本地视觉服务，密钥可放入 `STEWARD_LOCAL_VLM_KEY`。服务需支持 JPEG 数据 URL，并返回含 `status`（normal、attention 或 unknown）和 `evidence` 的 JSON 对象。未配置时不会自动转发到其他服务。
 
-默认 `events` 模式仅检测事件。网页 WAM 只通过双臂 CAN 实测开度变化触发夹爪事件，标注 measured。默认阈值为 3 毫米，同一方向连续变化合并。默认 WAM 执行时每 4 秒触发检查，其他阶段每 15 秒检查，连续 20 秒无新 chunk 或夹爪变化触发提醒。选用 local 或 deepseek 时按间隔进行后台视觉判断，前次请求未结束时跳过新采样。DEBUG 和 PROGRESS 不唤醒模型。ATTENTION 默认唤醒，可用 `wake_attention=false` 关闭。DECISION_REQUIRED 和 CRITICAL 始终唤醒等待。同步导航等工具仍需等调用返回才能处理已收集的事件。
+默认 `events` 模式仅检测事件。WAM 只通过双臂 CAN 实测开度变化触发夹爪事件，标注 measured。默认阈值为 3 毫米，同一方向连续变化合并。默认 WAM 执行时每 4 秒触发检查，其他阶段每 15 秒检查，连续 20 秒无新 chunk 或夹爪变化触发提醒。选用 local 或 deepseek 时按间隔进行后台视觉判断，前次请求未结束时跳过新采样。DEBUG 和 PROGRESS 不唤醒模型。ATTENTION 默认唤醒，可用 `wake_attention=false` 关闭。DECISION_REQUIRED 和 CRITICAL 始终唤醒等待。同步导航等工具仍需等调用返回才能处理已收集的事件。
 
 主 Agent 直接看图时，所选画面会作为 DSH 附件记录并随会话发送给模型。辅助分析将画面和观察目标发送到选定后端，请求与结果保存在 `wam.log_dir/observations/<任务 ID>/<证据 ID>/`，应按现场数据要求保护和清理。日志留存独立于监控任务的生命周期。
 
@@ -217,7 +218,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 ### WAM 执行和停止
 
-`wam_start` 复用 `wam_operate` 的参数和串行运动限制，立即返回操作 ID。随后调用 `monitor_wait` 并传入该 ID。`wam_status` 可查询网页报告的已完成 chunk 数。监控和等待期间 WAM 持续运行。调用 `wam_finish` 后等待终态，网页可能在 chunk 中途停止。`finishing` 仅表示已请求结束。确认客户端按要求提前退出时返回 `finish_reason=web_finish`，执行完整预算时返回 `budget`。两种结果均须由 Agent 复核抓取效果。
+`wam_start` 复用 `wam_operate` 的参数和串行运动限制，立即返回操作 ID。随后调用 `monitor_wait` 并传入该 ID。`wam_status` 可查询 Piper 客户端报告的已完成 chunk 数。监控和等待期间 WAM 持续运行。调用 `wam_finish` 后等待终态，客户端可能在 chunk 中途停止。`finishing` 仅表示已请求结束。脚本正常响应提前结束时返回 `finish_reason=script_finish`，执行完整预算时返回 `budget`。两种结果均须由 Agent 复核抓取效果。
 
 工厂采集时，Agent 结合连续画面与双臂反馈判断尝试进度。参与动作的任一手臂抬高收回到头部相机附近并趋稳时，即使有轻微晃动，也应提前请求结束。该判断由 Agent 根据技能作出，驱动不会按姿态自动停止。提前正常结束不会主动归零、张爪或发送电子急停。阻塞接口 `wam_operate` 保留给明确不需要中途监控的调用。
 
@@ -240,13 +241,13 @@ Python 测试使用模拟驱动，DSH 录制测试使用独立 HTTP 模型与设
 
 归零前若检测到硬件急停，工具拒绝执行。归零要求连续 5 次新反馈中全部 12 个关节距零位不超过 1°。打开夹爪时仍需有效开度反馈，左右夹爪各允许 10 毫米误差。超过时返回 `gripper_arrival_confirmed=false` 和提示，不因开度偏差等待、重试或急停。关节到位不能证明持物已释放。执行中超时或非人工取消会请求双臂电子急停，机械臂可能下落。人工点击“停止任务”时请求保持实测关节角。清除软件故障不会解除硬件急停。归零过程中如已采到反馈，失败结果中的 `last_feedback` 保存最近一次关节角度、夹爪开度和误差。
 
-升级时在[机器人 JSON](configs/agilex-cobot-magic.json) 中把 `wam.adapter` 改为 `veomni-web`，以 `wam.api_url`（默认 `http://127.0.0.1:5000/api/veomni`）替代直连模型端口、版本目录和推理相机设置。保留 `python`、`python_paths`、`environment` 和 `log_dir` 供独立进程使用。先在 Cobot Magic 网页保存配置并启动服务，再加载真机检查 WAM 就绪状态。
+[机器人 JSON](configs/agilex-cobot-magic.json) 默认使用 `wam.adapter=veomni-script`。`wam.client_script` 指向 `/home/agilex/models/Causal-WAM-Veomni/scripts/causal_cosmos3/client_scripts/piper_client.sh`。先启动配套模型服务。Steward 每次以独立参数执行 `bash <client_script> --prompt "<prompt>" --max-chunks <max_chunks>`，其他参数来自脚本加载的客户端配置。
 
-每次启动前通过 `GET /status` 检查服务与客户端，通过 `GET /config` 读取已保存配置，只替换 `prompt` 和 `client.max_chunks`，通过 `POST /config` 持久化并核对返回配置，再调用 `POST /client/start`。网站负责客户端、模型版本、RTC、执行速度和采集设置，包括 DAgger。即使启动失败，已保存的两个字段也可能保留。
+加载设备时可通过 `wam.api_url` 的 `GET /status` 查看网站报告的服务状态。脚本模式不依赖这个接口，不写网页配置，不调用网页启停接口。旧驱动仅在显式配置 `veomni-web` 时使用，脚本出错不会切换驱动或重试。
 
-网页的 `POST /client/stop` 作用于当前推理客户端。确保只有一个入口操作，不要在运行期间从另一个页面保存配置、启动或切换推理。发现客户端 PID 被替换时，Steward 报告故障，不停止其他客户端。网页不可达、退出不明或异常中止时，检查现场与网站状态后再处理故障，不自动重试。
+脚本通过 `exec` 启动 Piper 客户端，保留原 PID。停止仅针对该 PID，不影响模型服务或其他客户端。收到 SIGTERM 后 4 秒内未退出则发送 SIGKILL，强制退出按故障处理。正常提前结束要求客户端报告 `stopped` 并返回 130，跑满预算要求报告 `complete`、完成指定数量的 chunk 并返回 0。
 
-Steward 在 `wam.log_dir` 下按次保存请求、进度、worker 日志和结果。推理数据由网站管理。操作员会话录制继续使用独立的三路相机录像。
+Steward 在 `wam.log_dir` 下按次保存请求、进度、worker 日志、客户端输出 `client.log` 和结果。操作员会话录像由控制台独立保存。
 
 ## 按方向、速度、时间移动底盘
 

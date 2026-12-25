@@ -84,7 +84,8 @@
     "serial_timeout_s": 0.3
   },
   "wam": {
-    "adapter": "veomni-web",
+    "adapter": "veomni-script",
+    "client_script": "/home/agilex/models/Causal-WAM-Veomni/scripts/causal_cosmos3/client_scripts/piper_client.sh",
     "api_url": "http://127.0.0.1:5000/api/veomni",
     "python": "/home/agilex/miniconda3/envs/piper_new/bin/python",
     "python_paths": [

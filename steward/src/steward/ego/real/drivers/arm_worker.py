@@ -81,7 +81,7 @@ def run(request):
     stop_file = None if recovery else directory / 'operator-stop'
     args = {} if recovery else resolve(request['tool'], request['arguments'])
     if request['tool'] == 'wam_operate':
-        # The website's own Piper subprocess takes the hardware lock.
+        # The launched Piper client takes the hardware lock.
         from .wam import adapter
         return adapter(request['config']['wam']).execute(request)
     deadline = time.monotonic() + execution_timeout(request['tool'], args)

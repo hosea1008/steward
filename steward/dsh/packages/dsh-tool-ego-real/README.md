@@ -6,7 +6,7 @@ The console overlay loads `./motion-provider` as the `ctx.ego` provider and `./m
 
 The console owns the loopback Motion runtime and passes connection settings in its per-turn overlay; neither the token nor device credentials are model parameters. Request aborts close the HTTP call, allowing the runtime to cancel the operation. An ambiguous transport failure must not be retried automatically. Tool results contain an execution `state`; the agent must check it before continuing dependent actions. The Motion runtime and the workstation Runtime remain separate execution owners; using `ctx.ego` does not merge their locks, jobs or control leases.
 
-The [console guide](../../../src/steward/ego/real/console/README.md) owns deployment, parameter units, fixed speed limits, explicit homing, stop guarantees and live-test restrictions. Motion supervises the VeOmni client through the Cobot Magic website. No material names, target coordinates or factory routes are built into these tools.
+The [console guide](../../../src/steward/ego/real/console/README.md) owns deployment, parameter units, fixed speed limits, explicit homing, stop guarantees and live-test restrictions. Motion supervises the VeOmni client launched by the configured Piper script. No material names, target coordinates or factory routes are built into these tools.
 
 `clear_motion_fault` calls `ctx.ego.motion.clearFault`, implemented by the provider's private `/clear-fault` request. The runtime requires the current `fault_id`, an explicit operator stop/inspection acknowledgement and a reason. It atomically rejects stale identities and unfinished operations, preserves failure evidence, and logs the clearance. No device transport is opened; hardware faults and lift origin are untouched. Clearance does not reset cancellation, enable actuation or retry a failed operation. The confirmation is operator-supplied information, not independent sensor evidence. See the console guide for operator wording and recovery limits.
 
@@ -69,7 +69,7 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 `wam_operate` 和 `arms_zero` 分别调用 `ctx.ego.manipulation.operateWam` / `zeroArms`；provider 均转发到 Motion `/execute`，与底盘和升降串行化。参数在打开进程或设备前由 `drivers/manipulation.py` 验证并解析默认值。地址、Python 环境和依赖路径只来自机器人配置；工具中没有物料判断、固定 prompt 或 chunk 数。`factory-wam-operation` 负责这些任务参数和后续顺序。`arms_zero.speed_percent` 可按次调整双臂关节归零速度。`arms_zero.open_grippers` 可省略，运行时默认 true，归零时打开双夹爪；工具描述要求不再询问该可选参数，显式 false 保留夹爪目标。
 
-`drivers/wam.py` 的 `ADAPTERS` 统一供配置校验、设备列表和 worker 选择驱动。当前 `veomni-web` 只更新网页的 `prompt` 与 `client.max_chunks`。网页负责选择匹配服务端的推理客户端并获取 Piper 锁，Steward 通过状态接口跟踪进度和退出。更换模型无需修改 Steward。更换网站 API 时同步更新驱动的 `NAME`、`ready`、`execute` 和模拟网站测试。
+`drivers/wam.py` 的 `ADAPTERS` 统一供配置校验、设备列表和 worker 选择驱动。默认驱动 `veomni-script` 通过本地脚本传入 `prompt` 与 `max_chunks`，由客户端获取 Piper 锁。Steward 从 `CLIENT_STATUS` 读取进度并跟踪子进程退出。部署与停止条件见[控制台指南](../../../src/steward/ego/real/console/README.md#veomni-wam-与双臂归零部署)。
 
 WAM 成功仅表示完整执行或按请求提前结束，保留 `task_success=unknown`。双臂归零以连续 5 次关节反馈判定到位。打开夹爪时，开度偏差超过 10 毫米只报告提示，查看 `gripper_arrival_confirmed` 和 `warning`，不可据此自动重试。归零前检查硬件急停状态，已有急停时拒绝执行。执行中非人工取消、超时和错误会尝试双臂电子急停，可能导致双臂下落。任一连接/停止/清理失败均报告，不自动复位或重试。子进程 8 秒内未退出则强制终止，退出不代表设备停稳，Motion 保留故障。新增机械臂动作必须沿用此所有权与停止流程。
 

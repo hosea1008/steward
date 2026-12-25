@@ -420,7 +420,8 @@ class Task:
         if tool == 'monitor_capabilities':
             return dict(cameras=list(self.frames.history), arm_pose=self.poses is not None, time_source='host_receive', providers=observation.providers(),
                         triggers=['interval', 'gripper', 'no_progress', 'visual', 'wam_ended'],
-                        finish='web_stop', levels=LEVELS)
+                        finish='script_stop' if self.config['wam']['adapter'] == 'veomni-script' else 'web_stop',
+                        levels=LEVELS)
         raise HttpError(400, '未知监控工具')
 
     def close(self):

@@ -28,14 +28,14 @@ def execution_timeout(tool, args):
 
 
 def resolve(tool, args):
-    """Validate model input before process/device creation; only the website resolves WAM execution settings."""
+    """Validate model input before process/device creation; the client resolves WAM execution settings."""
     if tool == 'control_gripper':
         return gripper.resolve(args)
     if tool == 'load_arms_position':
         return arm_restore.resolve(args)
     if tool == 'wam_operate':
         if not isinstance(args, dict) or args.keys() != {'prompt', 'max_chunks'}:
-            raise HttpError(400, 'WAM 只接受 prompt 和 max_chunks，其他参数由 Cobot Magic 网页配置')
+            raise HttpError(400, 'WAM 只接受 prompt 和 max_chunks，其他参数由推理客户端配置')
         if not isinstance(args['prompt'], str) or not args['prompt'].strip() or len(args['prompt']) > 8000:
             raise HttpError(400, 'prompt 必须为非空字符串，最多 8000 字符')
         if type(args['max_chunks']) is not int or not 1 <= args['max_chunks'] <= 10000:

@@ -1,8 +1,8 @@
 """Trusted WAM adapters shared by console configuration, device display and worker dispatch."""
-from . import veomni
+from . import veomni, veomni_script
 
 # A deployment selects a registered driver. Never import an adapter named by a tool.
-ADAPTERS = {'veomni-web': veomni}
+ADAPTERS = {'veomni-script': veomni_script, 'veomni-web': veomni}
 
 
 def adapter(deployment):

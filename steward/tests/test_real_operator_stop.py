@@ -67,7 +67,7 @@ def website(tmp_path):
 
     server = JsonServer({('GET','/status'): status, ('GET','/config'): lambda q,b: dict(ok=True,config=web.saved),
                          ('POST','/config'): save, ('POST','/client/start'): start, ('POST','/client/stop'): stop}).start()
-    cfg['wam'].update(api_url=server.url, python=sys.executable, log_dir=str(tmp_path), python_paths=[], environment={})
+    cfg['wam'].update(adapter='veomni-web', api_url=server.url, python=sys.executable, log_dir=str(tmp_path), python_paths=[], environment={})
     try:
         yield cfg, web
     finally:

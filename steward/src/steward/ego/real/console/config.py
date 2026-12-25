@@ -96,7 +96,12 @@ def validate(value: dict) -> dict:
         raise ValueError('lift.serial_timeout_s 必须在 0.05–1 之间')
     wam = value.get('wam')
     adapter(wam)
-    _url(wam.get('api_url'), 'wam.api_url')
+    if wam['adapter'] == 'veomni-script':
+        script = Path(_text(wam.get('client_script'), 'wam.client_script'))
+        if not script.is_absolute():
+            raise ValueError('wam.client_script 必须使用绝对路径')
+    if wam['adapter'] == 'veomni-web' or 'api_url' in wam:
+        _url(wam.get('api_url'), 'wam.api_url')
     for field in ('python', 'log_dir'):
         _text(wam.get(field), 'wam.' + field)
     if not isinstance(wam.get('python_paths', []), list) or any(
