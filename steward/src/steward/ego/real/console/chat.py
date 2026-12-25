@@ -145,7 +145,6 @@ class RealChat(HarnessChat):
         """Retain this turn's entries even when they leave the 400-message web window."""
         entry = super()._add(agent, role, text, **extra)
         if role == 'user':
-            self.recorder.title = self.recorder.title or text
             self.recorder.number += 1
         if self.recorder.turn:
             self.recorder.turn.entries.append(entry)

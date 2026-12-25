@@ -4,6 +4,7 @@ import json
 import re
 import threading
 import time
+from urllib.parse import quote
 
 from PIL import Image
 import pytest
@@ -11,6 +12,7 @@ import zstandard
 
 from steward.ego.real.console.chat import ConsoleAgent
 from steward.ego.real.console.config import DEFAULT_CONFIG_DIR, load_configs
+from steward.ego.real.console import recording
 from steward.ego.real.console.service import Console
 from steward.ego.real.console.server import make_server
 from steward.net import call, HttpError
@@ -31,9 +33,9 @@ def console(tmp_path, monkeypatch):
         c.close()
 
 
-def jpeg():
+def jpeg(color='green'):
     data = io.BytesIO()
-    Image.new('RGB', (128, 96), 'green').save(data, format='JPEG')
+    Image.new('RGB', (128, 96), color).save(data, format='JPEG')
     return data.getvalue()
 
 
@@ -77,7 +79,14 @@ def wait_idle(agent):
         time.sleep(.01)
 
 
-def test_http_opt_in_full_transcript_costs_and_session_folders(console, tmp_path, monkeypatch):
+def turn_folder(tmp_path, title, number=1):
+    folder, = (tmp_path/'recordings').glob(f'*/turn-{number:04d}.json')
+    assert re.fullmatch(re.escape(title) + r'_\d{8}-\d{6}-\d{6}', folder.parent.name)
+    assert folder.with_suffix('.md').is_file()
+    return folder.parent
+
+
+def test_http_opt_in_full_transcript_costs_and_turn_folders(console, tmp_path, monkeypatch):
     fake_dsh(tmp_path, monkeypatch, console.agent)
     http = make_server(console, 0, '127.0.0.1').start()
     root = tmp_path/'recordings'
@@ -90,13 +99,12 @@ def test_http_opt_in_full_transcript_costs_and_session_folders(console, tmp_path
             send('invalid', record='false')
         send('../取料/测试')
         assert not root.exists()
-        send('继续', record=True)
-        folder, = root.iterdir()
-        assert folder.name == '_取料_测试'
+        send('继续\n第二行', record=True)
+        folder = turn_folder(tmp_path, '继续', 2)
         saved = json.loads((folder/'turn-0002.json').read_text())
         assert not saved['wam'] and not saved['recording_errors']
         user, tool, reply = saved['messages']
-        assert user['text'] == '继续' and reply['text'] == '模拟回复'
+        assert user['text'] == '继续\n第二行' and reply['text'] == '模拟回复'
         assert user['t'] <= tool['t'] <= tool['result_at'] <= reply['t'] <= saved['ended_at']
         assert tool['input'] == {'name': '测试'} and json.loads(tool['text'])['data'] == 'x'*2500
         assert tool['thinking'] == '模拟界面说明' and tool['thinking_at'] > 0
@@ -104,22 +112,34 @@ def test_http_opt_in_full_transcript_costs_and_session_folders(console, tmp_path
         assert saved['token_usage']['monitor']['total'] == 16
         assert saved['token_usage']['combined']['total'] == 139
         assert saved['session_token_usage']['combined']['total'] == 278
-        send('继续2', record=True)
+        md = (folder/'turn-0002.md').read_text()
+        for text in ('继续', '第二行', 'Thinking', '模拟界面说明', 'fixture', '调用参数', '测试',
+                     '返回详情', 'x'*2500, '模拟回复', '本轮', '会话累计', '139', '278', './turn-0002.json'):
+            assert text in md
+        assert 'WAM 录像' not in md
+        send('继续', record=True)
+        other = turn_folder(tmp_path, '继续', 3)
+        assert folder != other and '第二行' not in (other/'turn-0003.md').read_text()
         send('关闭录制', record=False)
-        assert sorted(p.name for p in folder.iterdir()) == ['turn-0002.json', 'turn-0003.json']
+        assert set(root.iterdir()) == {folder, other}
+        for i, directory in enumerate((folder, other), 2):
+            assert {p.name for p in directory.iterdir()} == {f'turn-{i:04d}.json', f'turn-{i:04d}.md'}
         console.new_session(0)
         send('../取料/测试', record=True)
-        again = json.loads((root/'_取料_测试 (2)'/'turn-0001.json').read_text())
+        again = json.loads((turn_folder(tmp_path, '_取料_测试')/'turn-0001.json').read_text())
         assert again['session_token_usage']['combined']['total'] == 139
     finally:
         http.stop()
 
 
-def test_two_wam_attempts_each_write_three_decodable_mp4s(console, tmp_path, monkeypatch):
+@pytest.mark.parametrize('same_stamp', [False, True])
+def test_two_wam_attempts_each_write_three_decodable_mp4s(console, tmp_path, monkeypatch, same_stamp):
     av = pytest.importorskip('av')
     agent = console.agent
     motion = agent.motion
-    sample = jpeg()
+    if same_stamp:
+        monkeypatch.setattr(recording, '_stamp', lambda _: '20261225-103042-123456')
+    samples = iter([jpeg('red'), jpeg('blue')])
     line = next(s for s in agent.chat.skills.detail('factory-wam-operation')['text'].splitlines()
                 if s.startswith('|') and s.split('|')[-2].strip().isdigit())
     name, prompt = [part.strip() for part in line.split('|')[1:3]]
@@ -130,6 +150,7 @@ def test_two_wam_attempts_each_write_three_decodable_mp4s(console, tmp_path, mon
 
         def execute(self, tool, args, **kwargs):
             assert tool == 'wam_operate'
+            sample = next(samples)
             for _ in range(3):
                 for c in motion.config['cameras']:
                     motion.wam_recorder.frame(c['id'], sample)
@@ -153,20 +174,27 @@ def test_two_wam_attempts_each_write_three_decodable_mp4s(console, tmp_path, mon
     fake_dsh(tmp_path, monkeypatch, agent, work)
     agent.send('两次抓取', record=True)
     wait_idle(agent)
-    folder = tmp_path/'recordings'/'两次抓取'
+    folder = turn_folder(tmp_path, '两次抓取')
     data = json.loads((folder/'turn-0001.json').read_text())
+    md = (folder/'turn-0001.md').read_text()
     assert not data['recording_errors']
     assert len(list(folder.glob('*.mp4'))) == 6
+    assert len(list(folder.iterdir())) == 8
+    assert md.count('](./') == 7
     assert [op['operation_id'] for op in data['wam']] == ids
-    for op in data['wam']:
+    for index, op in enumerate(data['wam']):
         assert op['started_at'] < op['ended_at'] and op['result']['state'] == 'succeeded'
         assert set(op['cameras']) == {'head', 'left_wrist', 'right_wrist'}
         for cam, video in op['cameras'].items():
-            assert re.fullmatch(re.escape(name)+r'_\d{8}-\d{6}-\d{6}_'+cam+r'\.mp4', video['file'])
+            assert f"](./{quote(video['file'])})" in md
+            extra = '_2' if same_stamp and index else ''
+            assert re.fullmatch(re.escape(name)+r'_\d{8}-\d{6}-\d{6}'+extra+'_'+cam+r'\.mp4', video['file'])
             with av.open(str(folder/video['file'])) as clip:
                 frames = list(clip.decode(video=0))
                 assert len(frames) == video['frames'] == 3
                 assert frames[0].time < frames[-1].time
+                for frame in frames:
+                    assert frame.to_image().getpixel((0, 0))[index * 2] > 240
 
 
 def test_stop_and_bad_camera_keep_partial_record_and_mark_unknown_usage(console, tmp_path, monkeypatch):
@@ -190,7 +218,10 @@ def test_stop_and_bad_camera_keep_partial_record_and_mark_unknown_usage(console,
     monkeypatch.setattr(agent.chat, 'stop_turn', lambda key: release.set())
     agent.stop(operator=True)
     wait_idle(agent)
-    data = json.loads((tmp_path/'recordings'/'中止'/'turn-0001.json').read_text())
+    folder = turn_folder(tmp_path, '中止')
+    data = json.loads((folder/'turn-0001.json').read_text())
+    md = (folder/'turn-0001.md').read_text()
+    assert '已停止' in md and '录制异常' in md and '无视频' in md and '已知下限' in md
     assert data['stopped'] and len(data['recording_errors']) == 3
     assert data['token_usage']['partial'] and data['token_usage']['monitor']['missing'] == 1
     assert agent.state()['recording']['error']
@@ -243,7 +274,7 @@ def test_blocking_wam_captures_only_healthy_snapshot_streams(console, tmp_path, 
     fake_dsh(tmp_path, monkeypatch, agent, work)
     agent.send('相机接入', record=True)
     wait_idle(agent)
-    folder = tmp_path/'recordings'/'相机接入'
+    folder = turn_folder(tmp_path, '相机接入')
     record = json.loads((folder/'turn-0001.json').read_text())
     cameras = record['wam'][0]['cameras']
     assert cameras['head']['frames'] >= 1 and cameras['right_wrist']['frames'] >= 1

@@ -15,6 +15,7 @@ from PIL import Image
 
 from steward.net import HttpError
 from ..token_usage import TokenUsage
+from .recording_markdown import render_turn
 
 
 def _name(text):
@@ -23,18 +24,23 @@ def _name(text):
     return clean.encode('utf-8')[:150].decode('utf-8', 'ignore').strip(' .') or '任务'
 
 
-def _folder(root, title):
+def _stamp(timestamp):
+    return datetime.fromtimestamp(timestamp).strftime('%Y%m%d-%H%M%S-%f')
+
+
+def _folder(root, instruction, timestamp):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    base = _name(title)
-    candidate = root / base
+    title = _name(instruction.splitlines()[0])
+    stamp = _stamp(timestamp)
     index = 1
     while True:
+        suffix = '' if index == 1 else f' ({index})'
+        candidate = root / f'{title}{suffix}_{stamp}'
         try:
             candidate.mkdir(mode=0o700)
             return candidate
         except FileExistsError:
             index += 1
-            candidate = root / f'{base} ({index})'
 
 
 def _usage(main, monitor, before=None):
@@ -107,6 +113,7 @@ class Turn:
         self.entries = []
         self.results = {}
         self.operations = []
+        self.video_prefixes = set()
         self.errors = []
         self.stopped = False
         self.lock = threading.Lock()
@@ -122,13 +129,16 @@ class Turn:
         with self.lock:
             now = time.monotonic()
             started = time.time()
-            stamp = datetime.fromtimestamp(started).strftime('%Y%m%d-%H%M%S-%f')
             name = self.names.get(prompt.strip()) or prompt.strip()
+            prefix = f'{_name(name)}_{_stamp(started)}'
+            if prefix in self.video_prefixes:
+                prefix += f'_{len(self.operations) + 1}'
+            self.video_prefixes.add(prefix)
             op = dict(task=name, prompt=prompt, operation_id=operation_id, started_at=started,
                       cameras={c: dict(frames=0, dropped=0) for c in self.cameras})
             self.operations.append(op)
             self.current = now, op
-            self.events.put(('start', op, f'{_name(name)}_{stamp}'))
+            self.events.put(('start', op, prefix))
             for cam, (jpeg, at) in self.latest.items():
                 if now - at <= .25:
                     self._queue_frame(cam, jpeg, 0.)
@@ -223,10 +233,14 @@ class Turn:
             json.dump(record, output, ensure_ascii=False, indent=2)
             output.write('\n')
         partial.rename(self.path)
+        markdown = self.path.with_suffix('.md')
+        partial = markdown.with_suffix('.md.part')
+        partial.write_text(render_turn(record, self.path.name), encoding='utf-8')
+        partial.rename(markdown)
 
 
 class Recorder:
-    """Keep one private directory per console conversation, independent of DSH session rotation."""
+    """Allocate one private directory per recorded instruction, preserving the session turn number."""
 
     def __init__(self, home, config, thinking, skills, motion):
         self.root = home / 'recordings'
@@ -235,24 +249,22 @@ class Recorder:
         self.reset()
 
     def reset(self):
-        self.directory = self.title = self.turn = None
+        self.turn = None
         self.number = 0
         self.status = {}
         self.done.set()
 
     def start(self, text, session_id):
+        requested_at = time.time()
         try:
             import av
             av.codec.Codec('libx264', 'w')
-            if not self.directory:
-                self.directory = _folder(self.root, self.title or text)
-            if self.directory.is_symlink() or not self.directory.is_dir():
-                raise OSError('录制目录已更改')
             baseline = dict(main=TokenUsage().snapshot(), monitor=self.motion.monitor_tokens.snapshot())
             if session_id:
                 baseline['main'] = None
                 self.thinking.attach(dict(sessionId=session_id, messages=[], token_usage=baseline), {})
-            self.turn = Turn(self.directory, self.number + 1, self.config, self.skills, baseline)
+            folder = _folder(self.root, text, requested_at)
+            self.turn = Turn(folder, self.number + 1, self.config, self.skills, baseline)
         except Exception as exc:
             self.status = dict(active=False, error=f'录制未启动。{exc}')
             raise HttpError(503, f'无法开始录制，本轮未发送。请检查录制目录和 PyAV 依赖。{exc}') from exc
