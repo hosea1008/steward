@@ -420,7 +420,7 @@ class Task:
         if tool == 'monitor_capabilities':
             return dict(cameras=list(self.frames.history), arm_pose=self.poses is not None, time_source='host_receive', providers=observation.providers(),
                         triggers=['interval', 'gripper', 'no_progress', 'visual', 'wam_ended'],
-                        finish='chunk_boundary', levels=LEVELS)
+                        finish='web_stop', levels=LEVELS)
         raise HttpError(400, '未知监控工具')
 
     def close(self):

@@ -21,7 +21,7 @@ from .drivers.navigation import (Navigation, NavigationError, LINEAR_SPEED_M_S, 
                                  MAX_LINEAR_SPEED_M_S, MAX_ANGULAR_SPEED_RAD_S)
 from .drivers.lift import LiftController, LiftError
 from .drivers.lateral import LateralShift
-from .drivers.manipulation import ArmWorker, WAM_SPEED_PERCENT, resolve as resolve_manipulation
+from .drivers.manipulation import ArmWorker, resolve as resolve_manipulation
 from .drivers.timed_move import TimedMove, TimedMoveError, DEFAULT_SPEED, MAX_SPEED, resolve as resolve_timed_move
 
 
@@ -147,7 +147,7 @@ class Motion:
                     'limits': {'linear_m_s': LINEAR_SPEED_M_S, 'angular_rad_s': ANGULAR_SPEED_RAD_S,
                                'max_linear_m_s': MAX_LINEAR_SPEED_M_S, 'max_angular_rad_s': MAX_ANGULAR_SPEED_RAD_S,
                                'timed_move_default_speed': DEFAULT_SPEED, 'timed_move_max_speed': MAX_SPEED,
-                               'wam_arm_percent': WAM_SPEED_PERCENT, 'zero_arm_percent': arm_zero.DEFAULT_SPEED_PERCENT,
+                               'zero_arm_percent': arm_zero.DEFAULT_SPEED_PERCENT,
                                'max_zero_arm_percent': arm_zero.MAX_SPEED_PERCENT,
                                'load_arms_default_percent': arm_restore.DEFAULT_SPEED_PERCENT,
                                'load_arms_max_percent': arm_restore.MAX_SPEED_PERCENT,

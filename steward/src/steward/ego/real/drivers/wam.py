@@ -2,7 +2,7 @@
 from . import veomni
 
 # A deployment selects a registered driver. Never import an adapter named by a tool.
-ADAPTERS = {'veomni-zhongzm': veomni}
+ADAPTERS = {'veomni-web': veomni}
 
 
 def adapter(deployment):

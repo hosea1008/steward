@@ -33,7 +33,7 @@ test('motion tools use a substitute Ego service and release their registrations'
       position_tolerance_m: .05, heading_tolerance_deg: 2, linear_speed_m_s: .5, angular_speed_rad_s: .8 }
     const timed = { direction: 'backward', speed: .3, duration_s: 2 }
     const lift = { action: 'home', speed_rpm: 250, timeout_s: 10 }
-    const wam = { prompt: 'fixture task', max_chunks: 2, timeout_s: 30 }
+    const wam = { prompt: 'fixture task', max_chunks: 2 }
     const pose = { name: '准备', comment: '右臂靠近工作台' }
     const load = { name: '准备', speed_percent: 8, follow_gripper: false }
     const grip = { side: 'both', action: 'close' }

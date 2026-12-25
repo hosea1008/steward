@@ -20,9 +20,7 @@ def interrupt_operation(tool, arms, devices, commanded, *, tracking_error=None):
     """Run with exclusive access before SDK disconnect. Never replay a gripper command."""
     stop = dict(requested=True, command_stream_stopped=True, electronic_estop_requested=False,
                 physical_stop_confirmed=False)
-    if tool == 'wam_operate':
-        message = 'WAM 已停止下发动作，未发送电子急停'
-    elif tool == 'control_gripper':
+    if tool == 'control_gripper':
         message = '已停止下发夹爪指令，已发送的开合指令可能仍会执行'
     elif commanded:
         try:
@@ -48,10 +46,6 @@ def cleanup(resources, failed, *, preserve_enable=False):
     for resource, kind in resources:
         if kind == 'sdk':
             arms.append((resource, 'MotionCtrl_1', (0x01, 0, 0), 'DisconnectPort'))
-        elif kind == 'piper':
-            for robot in (resource.robot_l, resource.robot_r):
-                if robot is not None:
-                    arms.append((robot, 'electronic_emergency_stop', (), 'disconnect'))
     if failed and not preserve_enable:
         for arm, method, args, _ in arms:
             try:
@@ -65,19 +59,10 @@ def cleanup(resources, failed, *, preserve_enable=False):
         except Exception as exc:
             errors.append(str(exc))
     for resource, method in reversed(resources):
-        if method in ('piper', 'sdk'):
+        if method == 'sdk':
             continue
         try:
-            if method == 'protocol':
-                resource.close(abort=failed)
-            elif method == 'logger':
-                resource.va_client = None
-                report_path = Path(resource.save_dir) / 'report.json'
-                report = json.loads(report_path.read_text()) if report_path.exists() else {}
-                resource.finish(report.get('robot_commands_sent', 0), success=not failed,
-                                error='execution failed' if failed else None)
-            else:
-                getattr(resource, method)()
+            getattr(resource, method)()
         except Exception as exc:
             errors.append(str(exc))
     return {'requested': bool(stops), 'arms': stops, 'physical_stop_confirmed': False}, errors
@@ -95,6 +80,10 @@ def run(request):
     directory = Path(request['directory'])
     stop_file = None if recovery else directory / 'operator-stop'
     args = {} if recovery else resolve(request['tool'], request['arguments'])
+    if request['tool'] == 'wam_operate':
+        # The website's own Piper subprocess takes the hardware lock.
+        from .wam import adapter
+        return adapter(request['config']['wam']).execute(request)
     deadline = time.monotonic() + execution_timeout(request['tool'], args)
     def interrupt_operator():
         signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -147,11 +136,7 @@ def run(request):
                     result = go_zero(arms, args['open_grippers'], check, feedback,
                                      speed_percent=args['speed_percent'], commanded=commanded)
             else:
-                from .wam import adapter
-                check()
-                execute = adapter(request['config']['wam']).execute
-                result = execute(request['config'], args, request['directory'], resources, check,
-                                 monitored=request.get('monitored', False))
+                raise ValueError('未知机械臂动作')
         except BaseException as exc:
             if locked:
                 signal.signal(signal.SIGINT, signal.SIG_IGN)

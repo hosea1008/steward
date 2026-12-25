@@ -70,27 +70,12 @@ export interface ClearMotionFaultRequest {
   reason: string
 }
 
-/** Finite prompt-driven operation. Optional tuning is resolved by the real runtime. */
+/**
+ * Real WAM requests replace only the prompt and chunk limit in the website's saved configuration.
+ */
 export interface WamOperateRequest {
   prompt: string
   max_chunks: number
-  timeout_s: number
-  control_mode?: 'movej' | 'movejs'
-  action_dt?: number
-  model_fps?: number
-  wait_tol_deg?: number
-  smooth_method?: 'none' | 'spline' | 'savgol' | 'butter'
-  smooth_factor?: number
-  v_max?: number
-  outlier_threshold?: number
-  savgol_window?: number
-  savgol_order?: number
-  butter_cutoff?: number
-  left_gripper_scale?: number
-  right_gripper_scale?: number
-  gripper_close_threshold?: number
-  save_prediction_video?: boolean
-  expected_execute_steps?: number
 }
 
 /** Binary gripper command, independent of arm joint targets. */

@@ -95,12 +95,10 @@ def validate(value: dict) -> dict:
     if type(lift.get('serial_timeout_s')) not in (int, float) or not .05 <= lift['serial_timeout_s'] <= 1:
         raise ValueError('lift.serial_timeout_s 必须在 0.05–1 之间')
     wam = value.get('wam')
-    driver = adapter(wam)
-    for field in ('host', 'python', 'log_dir', *driver.PATH_FIELDS):
+    adapter(wam)
+    _url(wam.get('api_url'), 'wam.api_url')
+    for field in ('python', 'log_dir'):
         _text(wam.get(field), 'wam.' + field)
-    for field, high in [('port', 65535), ('camera_width', 4096), ('camera_height', 4096), ('camera_fps', 60)]:
-        if type(wam.get(field)) is not int or not 1 <= wam[field] <= high:
-            raise ValueError('wam.' + field + ' 必须为有效正整数')
     if not isinstance(wam.get('python_paths', []), list) or any(
             not isinstance(path, str) or not path for path in wam.get('python_paths', [])):
         raise ValueError('wam.python_paths 必须是路径列表')

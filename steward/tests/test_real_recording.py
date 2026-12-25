@@ -166,7 +166,7 @@ def test_two_wam_attempts_each_write_three_decodable_mp4s(console, tmp_path, mon
 
     def work():
         for _ in range(2):
-            op = motion.monitor('wam_start', dict(prompt=prompt, max_chunks=3, timeout_s=10))
+            op = motion.monitor('wam_start', dict(prompt=prompt, max_chunks=3))
             ids.append(op['operation_id'])
             assert motion.done.wait(2) and motion.last_result['state'] == 'succeeded'
             assert motion.wam_recorder.current is None
@@ -269,7 +269,7 @@ def test_blocking_wam_captures_only_healthy_snapshot_streams(console, tmp_path, 
     agent.motion.arm_factory = Worker
     agent.motion.enabled = True
     def work():
-        agent.motion.execute('wam_operate', dict(prompt='自定义/抓取', max_chunks=3, timeout_s=10))
+        agent.motion.execute('wam_operate', dict(prompt='自定义/抓取', max_chunks=3))
 
     fake_dsh(tmp_path, monkeypatch, agent, work)
     agent.send('相机接入', record=True)
@@ -280,3 +280,34 @@ def test_blocking_wam_captures_only_healthy_snapshot_streams(console, tmp_path, 
     assert cameras['head']['frames'] >= 1 and cameras['right_wrist']['frames'] >= 1
     assert cameras['left_wrist']['error'] and len(list(folder.glob('自定义_抓取_*.mp4'))) == 2
     assert not agent.motion.fault
+
+
+def test_markdown_vision_usage_groups_terminal_wait_and_excludes_nested_images():
+    from steward.ego.real.console.recording_markdown import _vision_counts, _vision_table
+
+    def call_at(t, tool, frames, **args):
+        return dict(role='tool', tool=tool, input=args, status='completed', t=t, result_at=t+.1,
+                    text=json.dumps(dict(frames=[{'camera': 'head'}]*frames, events=[{'frames': [{}]}])))
+
+    record = dict(wam=[dict(operation_id='a', started_at=10, ended_at=20),
+                       dict(operation_id='b', started_at=30, ended_at=40)],
+                  messages=[call_at(5, 'observe_robot', 1), call_at(10, 'monitor_manage', 3),
+                            call_at(12, 'monitor_wait', 2, operation_id='a'),
+                            call_at(21, 'monitor_wait', 2, operation_id='a'),
+                            call_at(31, 'observe_robot', 0, include_arm_state=True),
+                            call_at(33, 'analyze_scene', 1, provider='deepseek'),
+                            dict(call_at(34, 'analyze_scene', 0, provider='local'),
+                                 status='error', text='未配置服务'),
+                            dict(call_at(35, 'monitor_wait', 0), status='running', result_at=None, text='')])
+    overall, (first, second) = _vision_counts(record)
+    assert first == {'monitor_wait': dict(calls=2, failed=0, images=4)}
+    assert second['observe_robot'] == dict(calls=1, failed=0, images=0)
+    assert second['monitor_wait'] == dict(calls=1, failed=1, images=0)
+    assert second['local'] == dict(calls=1, failed=1, images=0)
+    assert second['deepseek'] == dict(calls=1, failed=0, images=1)
+    table = _vision_table(overall)
+    assert '| `monitor_wait` | 3 | 1 | 4 | 主 Agent |' in table
+    assert '| `observe_robot` | 2 | 0 | 1 | 主 Agent |' in table
+    assert '| `analyze_scene`（DeepSeek） | 1 | 0 | 1 | 监控 Agent |' in table
+    assert '| `analyze_scene`（本地模型） | 1 | 1 | 0 | 监控 Agent |' in table
+    assert '| **合计** | **7** | **2** | **6** | — |' in table

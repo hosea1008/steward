@@ -4,7 +4,6 @@
   "model": "agilex-cobot-magic",
   "description": "移动底盘 · 升降柱 · 双 Piper 机械臂 · 三路 RGB 相机",
   "camera_status_url": "http://127.0.0.1:5000/api/camera/status",
-  "system_activate_url": "http://127.0.0.1:5000/api/system/activate",
   "cameras": [
     {
       "id": "head",
@@ -85,21 +84,15 @@
     "serial_timeout_s": 0.3
   },
   "wam": {
-    "adapter": "veomni-zhongzm",
-    "host": "127.0.0.1",
-    "port": 8000,
+    "adapter": "veomni-web",
+    "api_url": "http://127.0.0.1:5000/api/veomni",
     "python": "/home/agilex/miniconda3/envs/piper_new/bin/python",
-    "client_server_dir": "/home/agilex/models/server-client-versions/veomni/zhongzm/client_server",
-    "piper_client_dir": "/home/agilex/models/lingbot-va-piper/client",
     "python_paths": [
       "/opt/ros/noetic/lib/python3/dist-packages"
     ],
     "environment": {
       "ROS_MASTER_URI": "http://localhost:11311"
     },
-    "log_dir": "/home/agilex/steward/steward/var/wam",
-    "camera_width": 640,
-    "camera_height": 480,
-    "camera_fps": 30
+    "log_dir": "/home/agilex/steward/steward/var/wam"
   }
 }

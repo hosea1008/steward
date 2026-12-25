@@ -10,12 +10,11 @@ from steward.ego.real import observation
 from steward.ego.real.console import service
 from steward.ego.real.console.config import DEFAULT_CONFIG_DIR, load_configs
 from steward.ego.real.console.server import make_server
-from steward.ego.real.drivers.veomni import ChunkControl, completion
 from steward.ego.real.monitoring import Task
 from steward.ego.real.motion import Motion
 from steward.net import HttpError, JsonServer, call
 
-WAM = dict(prompt='fixture', max_chunks=4, timeout_s=10)
+WAM = dict(prompt='fixture', max_chunks=4)
 POLICY = dict(action='start', goal='fixture', gripper=False)
 
 
@@ -96,7 +95,7 @@ def test_asynchronous_motion_exclusive_and_normal_finish_distinct_from_cancellat
             progress(dict(completed_chunks=1))
             assert finish.wait(2)
             assert not self.cancelled()
-            return completion(dict(status='complete', completed_chunks=2), 4, True)
+            return dict(state='succeeded', finish_reason='web_finish', report=dict(completed_chunks=2))
 
         def close(self):
             pass
@@ -119,7 +118,7 @@ def test_asynchronous_motion_exclusive_and_normal_finish_distinct_from_cancellat
         assert invoke('wam_finish', op)['state'] == 'finishing'
         result = invoke('monitor_wait', op)
         assert result['reason'] == 'ended'
-        assert result['operation']['finish_reason'] == 'chunk_boundary'
+        assert result['operation']['finish_reason'] == 'web_finish'
         assert result['operation']['completed_chunks'] == 2
         assert result['operation']['task_success'] == 'unknown'
         assert m.state()['fault'] is None and m.state()['active'] is None
@@ -189,23 +188,6 @@ def test_stop_cancels_wam_and_unblocks_waiter():
         assert result['monitoring'] is None and result['active'] is None and result['fault']
     finally:
         m.close()
-
-
-def test_veomni_quit_ack_required_and_no_commands_in_finish_callback(tmp_path):
-    sent = []
-    control = ChunkControl(tmp_path, lambda *args: sent.append(args), lambda: None)
-    assert control.boundary(0) == 'next'
-    control.send(None, [], [], .054, .022, 'movej', True)
-    (tmp_path/'finish').touch()
-    assert control.boundary(1) == 'quit'
-    assert len(sent) == 1 and control.finished
-    rows = [json.loads(row) for row in (tmp_path/'events.jsonl').read_text().splitlines()]
-    assert rows[1]['targets_mm'] == {'left': 54, 'right': 22}
-    with pytest.raises(RuntimeError):
-        completion(dict(status='complete', completed_chunks=1), 4, False)
-    with pytest.raises(RuntimeError):
-        completion(dict(status='failed', completed_chunks=1), 4, True)
-    assert completion(dict(status='complete', completed_chunks=4), 4, False)['finish_reason'] == 'budget'
 
 
 def test_deepseek_observer_keeps_thinking_disabled(monkeypatch):
@@ -321,7 +303,7 @@ def test_early_cancel_prevents_late_start_and_rotates_private_token():
 def test_wait_preserves_terminal_result_even_if_camera_is_unavailable():
     with task_fixture() as task:
         operation = task.start(1)
-        task.ended(completion(dict(status='complete', completed_chunks=1), 1, False))
+        task.ended(dict(state='succeeded', finish_reason='budget', report=dict(completed_chunks=1)))
         result = task.query('monitor_wait', dict(operation_id=operation['operation_id'], cameras='head'), lambda: False)
         assert result['operation']['state'] == 'succeeded'
         assert result['observation_error'] and 'frames' not in result
@@ -347,7 +329,7 @@ def test_old_visual_result_cannot_wake_new_monitor(monkeypatch):
         assert not task.pending and 'expired' not in str(task.status())
 
 
-def test_worker_receives_boundary_request_without_termination(tmp_path):
+def test_worker_receives_finish_request_without_termination(tmp_path):
     import sys
     from steward.ego.real.drivers.manipulation import ArmWorker
 
@@ -362,7 +344,7 @@ with (root/'events.jsonl').open('a') as events:
     print(json.dumps({'completed_chunks': 1, 'targets_mm': {'right': 20}}), file=events)
 while not (root/'finish').exists():
     time.sleep(.01)
-(root/'result.json').write_text(json.dumps({'state': 'succeeded', 'finish_reason': 'chunk_boundary'}))
+(root/'result.json').write_text(json.dumps({'state': 'succeeded', 'finish_reason': 'web_finish'}))
 """)
     interpreter.chmod(0o700)
     cfg = config()
@@ -374,4 +356,4 @@ while not (root/'finish').exists():
         finish.set()
     result = ArmWorker(cfg, lambda: False).execute('wam_operate', WAM, finish=finish, progress=progress)
     assert received == [dict(completed_chunks=1, targets_mm={'right': 20})]
-    assert result['state'] == 'succeeded' and result['finish_reason'] == 'chunk_boundary'
+    assert result['state'] == 'succeeded' and result['finish_reason'] == 'web_finish'

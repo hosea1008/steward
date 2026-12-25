@@ -9,15 +9,15 @@ description: VeOmni 工厂采集与本体采集框放料。右臂提大塑料袋
 
 ## 已支持任务
 
-将匹配行的英文 prompt 原样传给 `wam_start`。默认 `timeout_s=600`，其余参数使用运行时默认值。一次 chunk 对应一次服务端推理响应。`max_chunks` 是单次尝试的上限，无需用完所有 chunk。操作员明确指定的预算或通用参数须在工具允许范围内。若操作员另设任务总预算或次数限制，重试也计入其中。
+操作员维护下表的任务名、英文 prompt 和 max_chunks。选择匹配的任务，将同一行的 prompt 和 max_chunks 原样传给 `wam_start`，不自行改写或调整上限。其余参数沿用 Cobot Magic 网页已保存的配置。max_chunks 是单次尝试的上限，无需用完所有 chunk。若操作员另设任务总预算或次数限制，重试也计入其中。
 
 | 右臂任务 | prompt | max_chunks |
 | --- | --- | --- |
-| 抓取大件物料 | use the right arm to pick up the edge of the large plastic bag from the box in the top center | 64 |
-| 抓取小件物料 | use the right arm to pick up the edge of the small plastic bag from the box in the bottom center | 64 |
-| 抓取特殊物料（胶带） | use the right arm to pick up the tape pack from the box in the bottom center | 64 |
+| 抓取大件物料 | use the right arm to pick up the edge of the large plastic bag from the box in the top center | 128 |
+| 抓取小件物料 | use the right arm to pick up the edge of the small plastic bag from the box in the bottom center | 128 |
+| 抓取特殊物料（胶带） | use the right arm to pick up the tape pack from the box in the bottom center | 128 |
 
-只有表中三项抓取预设。未指明袋子大小时结合当前任务上下文和最新画面识别，仍无法唯一确定则报告阻塞，不猜测、不追问。没有归还预设。入框使用已录姿态和夹爪工具，不编造 WAM 放料 prompt。
+仅使用表中维护的抓取预设。未指明袋子大小时结合当前任务上下文和最新画面识别，仍无法唯一确定则报告阻塞，不猜测、不追问。没有归还预设。入框使用已录姿态和夹爪工具，不编造 WAM 放料 prompt。
 
 ## 监控流程
 
@@ -25,7 +25,7 @@ description: VeOmni 工厂采集与本体采集框放料。右臂提大塑料袋
 2. 用 `monitor_manage` 启动或更新监控，目标包括夹爪开闭、物料离开源箱、手臂抬高收回及趋稳。优先用 `events`，开启夹爪事件和定期检查唤醒，根据动作节奏选择检查间隔和无进展超时。即使夹爪没有变化，也要及时检查双臂。
 3. 每次 `wam_start` 后立即用新返回的 `operation_id` 调用 `monitor_wait`，同时传 `cameras="head,right_wrist"` 和 `include_arm_state=true`。每次唤醒都检查操作状态、画面和双臂反馈。若动作仍有进展，继续等待事件。仅在证据不足时补看其他相机或用 `observe_robot` 对比不同时刻。等待和推理期间 WAM 仍在执行。
 4. **提前结束信号**：本次尝试中任一参与动作的手臂抬高、收回到头部相机附近，随后不再大幅移动，即使仍有轻微晃动，也视为本次 WAM 尝试已完成。结合前后画面、`arm_state.arms` 的位置与 `trend`、`tcp_delta_mm` 判断。`raised`、`retracted`、`near_head_camera` 可辅助判断。排除起始时就停在镜头旁的闲置手臂、运动中短暂经过镜头或单帧静止。无需等到完全静止、夹爪再次变化或预算耗尽。
-5. 观察到上述信号、已明确完成抓取、明显抓空、抓错、抓多、掉落、持续无进展或失去必要观测时，若 `operation.state=running`，立即调用 `wam_finish` 请求在 chunk 边界收尾。处于 `finishing` 时只用同一操作 ID 的 `monitor_wait` 等待终态。已结束则直接复核。紧急危险才用 `body_stop`。终态前禁止发起下一次 WAM、其他运动或结束对话。
+5. 观察到上述信号、已明确完成抓取、明显抓空、抓错、抓多、掉落、持续无进展或失去必要观测时，若 `operation.state=running`，立即调用 `wam_finish` 请求网页停止执行，可能在 chunk 中途停止。处于 `finishing` 时只用同一操作 ID 的 `monitor_wait` 等待终态。已结束则直接复核。紧急危险才用 `body_stop`。终态前禁止发起下一次 WAM、其他运动或结束对话。
 
 ## 抓取复核与原地入框
 

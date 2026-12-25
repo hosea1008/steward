@@ -57,6 +57,6 @@ PYTHONPATH=src python3 -m pytest --noconftest -q tests/test_real_ego.py
 
 ## 现场适配的核对依据
 
-- 独立真机控制台通过 [WAM 驱动](drivers/wam.py) 选择 VeOmni zhongzm。服务端和客户端部署见[控制台配置](console/README.md#veomni-wam-与双臂归零部署)。模型工具和兼容运行时分开配置。
+- 独立真机控制台通过 [WAM 驱动](drivers/wam.py) 调用 Cobot Magic 网页的 VeOmni 推理客户端。部署见[控制台配置](console/README.md#veomni-wam-与双臂归零部署)。模型工具和兼容运行时分开配置。
 - 验证客户端时先检查握手和模拟执行。真实设备初始化会使能和切换控制模式，不能用作只读采样入口。
 - 真机放行采用操作准入。部署验收需量测停止到停稳的时间、核对驱动队列与双臂持物反馈，验证宿主失联时的动作，并在没有旧 agent 路径或 editable install 的环境重跑。现有数值期限与 fake 停止反馈只用于软件验收。

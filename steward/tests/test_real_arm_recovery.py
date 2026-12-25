@@ -39,8 +39,8 @@ def test_worker_recovers_only_estopped_arms_and_requires_all_drives(monkeypatch,
         clock.sleep(70)
         return {'ok': True, 'message': 'ready'}
     monkeypatch.setattr(recovery, 'activate_system', activate)
-    if case == 'ready':
-        cfg.pop('system_activate_url')
+    if case not in ('ready', 'disabled'):
+        cfg['system_activate_url'] = 'http://fixture.invalid/api/system/activate'
     class Arm:
         def __init__(self, device):
             self.side = device.removeprefix('can_')
@@ -79,7 +79,7 @@ def test_worker_recovers_only_estopped_arms_and_requires_all_drives(monkeypatch,
     monkeypatch.setattr(recovery, 'read_frames', read)
     monkeypatch.setitem(sys.modules, 'piper_sdk', SimpleNamespace(C_PiperInterface_V2=Arm))
     result = arm_worker.run(dict(tool='enable_arms', arguments={}, config=cfg, directory=str(tmp_path)))
-    assert activations == ([] if case == 'ready' else [cfg['system_activate_url']])
+    assert activations == ([] if case in ('ready', 'disabled') else [cfg['system_activate_url']])
     assert (tmp_path/'activated').exists() == bool(activations)
     assert set(devices) == {'left','right'}
     if case in ('both','right','ready','disabled'):

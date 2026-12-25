@@ -298,7 +298,7 @@ function render(s) {
   if (s.generation !== generation) {
     $('record').checked = false;
     generation = s.generation; contextBase = null; contextDirty = false; $('context-error').hidden = true;
-    resetCameras(config); chatLog.replaceChildren(); followMessages = true;
+    resetCameras(config); messageList.replaceChildren(); followMessages = true;
   }
   updatePose(s);
   drawConfiguration(config); drawDevices(s);
@@ -335,19 +335,25 @@ function renderMonitoring(agent) {
   const node = $('monitor'), data = agent.motion?.monitoring;
   const op = data?.operation, policy = data?.monitor;
   node.hidden = !agent.busy || (!policy && !op);
-  if (node.hidden) return;
+  if (node.hidden) { node.open = false; return; }
   const signature = JSON.stringify(data);
   if (node.dataset.signature === signature) return;
   node.dataset.signature = signature;
-  const title = [t('monitorTitle'), policy?.provider, op && 'WAM ' + op.completed_chunks + '/' + op.max_chunks,
-    op && t(op.state)].filter(Boolean).join(' · ');
-  node.replaceChildren(el('strong', '', title));
-  if (policy) node.append(el('p', '', policy.goal));
-  for (const message of Object.values(data.observer_errors || {})) node.append(el('p', 'warning', message));
+  $('monitor-title').textContent = [t('monitorTitle'), op && 'WAM ' + op.completed_chunks + '/' + op.max_chunks,
+    op && t(op.state), policy?.provider].filter(Boolean).join(' · ');
+  const rows = [];
+  for (const message of Object.values(data.observer_errors || {})) rows.push(el('p', 'warning', message));
   for (const e of (data.recent || []).slice(-3).reverse()) {
-    node.append(el('p', ['CRITICAL','DECISION_REQUIRED'].includes(e.level) ? 'warning' : '',
+    rows.push(el('p', ['CRITICAL','DECISION_REQUIRED'].includes(e.level) ? 'warning' : '',
       time(e.time) + ' · ' + eventText(e)));
   }
+  const warning = rows.find(row => row.classList.contains('warning'));
+  const preview = $('monitor-preview');
+  preview.textContent = (warning || rows[0])?.textContent || policy?.goal || '';
+  preview.title = preview.textContent;
+  preview.classList.toggle('warning', Boolean(warning));
+  if (policy?.goal) rows.unshift(el('p', '', policy.goal));
+  $('monitor-body').replaceChildren(...rows);
 }
 // Describe the requested action from its arguments. Only assistant messages contain Agent replies.
 function toolPurpose(entry) {
@@ -437,22 +443,42 @@ function fitThinking(block) {
   toggle.setAttribute('aria-expanded', String(expanded));
   toggle.textContent = t(expanded ? 'collapseThinking' : 'expandThinking');
 }
-const chatLog = $('messages');
-let followMessages = true, chatSession = null;
-// Remember the reader's position between polls. Appending messages changes the
-// distance to the bottom even when the reader has never scrolled.
+const chatLog = $('messages'), messageList = $('message-list');
+let followMessages = true, chatSession = null, lastChatTop = 0, latestPending = false;
+// A queued scroll event can arrive after the WAM panel has resized the viewport.
+// Only upward movement away from the latest message pauses following.
 chatLog.addEventListener('scroll', () => {
-  if (!chatLog.clientHeight) return;
-  followMessages = chatLog.scrollHeight - chatLog.clientHeight - chatLog.scrollTop <= 1;
+  if (latestPending || !chatLog.clientHeight) return;
+  const top = chatLog.scrollTop;
+  if (chatLog.scrollHeight - chatLog.clientHeight - top <= 3) followMessages = true;
+  else if (top < lastChatTop) followMessages = false;
+  lastChatTop = top;
 });
 function showLatestMessage() {
-  if (followMessages && !$('panel-conversation').hidden) chatLog.scrollTop = chatLog.scrollHeight;
+  if (!followMessages || !chatLog.clientHeight) return;
+  chatLog.scrollTo({top: chatLog.scrollHeight, behavior: 'instant'});
+  lastChatTop = chatLog.scrollTop;
 }
-// Line wrapping depends on the panel width, including after switching tabs.
-new ResizeObserver(() => {
-  for (const block of chatLog.querySelectorAll('.thinking')) fitThinking(block);
+// A new entry takes priority over queued scroll events from the previous layout.
+function followNewContent() {
+  followMessages = true;
   showLatestMessage();
-}).observe(chatLog);
+  if (latestPending) return;
+  latestPending = true;
+  requestAnimationFrame(() => {
+    latestPending = false;
+    showLatestMessage();
+  });
+}
+// Text can reflow without changing the viewport. The WAM panel can resize only the viewport.
+const chatResize = new ResizeObserver(entries => {
+  if (entries.some(entry => entry.target === chatLog) && chatLog.clientHeight) {
+    for (const block of messageList.querySelectorAll('.thinking')) fitThinking(block);
+  }
+  showLatestMessage();
+});
+chatResize.observe(chatLog);
+chatResize.observe(messageList);
 function renderThinking(node, entry, keep) {
   const id = 'thinking-' + entry.id;
   keep.add(id);
@@ -611,7 +637,7 @@ function renderChat(agent) {
     const {thinking, ...entry} = message;
     const id = `chat-${entry.id}`; keep.add(id);
     let node = document.getElementById(id);
-    if (!node) { node = el('div', ''); node.id = id; chatLog.append(node); }
+    if (!node) { node = el('div', ''); node.id = id; messageList.append(node); }
     if (thinking && renderThinking(node, message, keep)) changed = true;
     const signature = JSON.stringify(entry);
     if (node.dataset.entry === signature) continue;
@@ -649,8 +675,9 @@ function renderChat(agent) {
       node.append(entry.role === 'assistant' ? agentReply(entry.text) : el('pre', 'chat-text', entry.text));
     }
   }
-  for (const node of [...chatLog.children]) if (!keep.has(node.id)) node.remove();
-  if (changed) showLatestMessage();
+  for (const node of [...messageList.children]) if (!keep.has(node.id)) node.remove();
+  // New conversation content always wins. Monitor and usage updates alone leave history in place.
+  if (changed) followNewContent();
 }
 async function poll() {
   if (stopped) return;

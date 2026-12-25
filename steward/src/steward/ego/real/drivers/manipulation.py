@@ -15,15 +15,7 @@ from steward.net import HttpError
 from . import arm_restore, arm_zero, gripper
 from .arm_recovery import ACTIVATION_TIMEOUT_S
 
-WAM_SPEED_PERCENT = 25
 ZERO_DEFAULTS = dict(open_grippers=True, speed_percent=arm_zero.DEFAULT_SPEED_PERCENT)
-
-# Joint control defaults are independent of material prompts and chunk budgets.
-WAM_DEFAULTS = dict(control_mode='movej', action_dt=.05, model_fps=30., wait_tol_deg=3.,
-                    smooth_method='spline', smooth_factor=.1, v_max=2., outlier_threshold=10.,
-                    savgol_window=11, savgol_order=2, butter_cutoff=5.,
-                    left_gripper_scale=1., right_gripper_scale=1., gripper_close_threshold=.02,
-                    save_prediction_video=False)
 
 
 def execution_timeout(tool, args):
@@ -32,17 +24,24 @@ def execution_timeout(tool, args):
         return 10
     if tool == 'enable_arms':
         return 18
-    return 600 if tool == 'load_arms_position' else args['timeout_s']
+    return 600 if tool in ('load_arms_position', 'wam_operate') else args['timeout_s']
 
 
 def resolve(tool, args):
-    """Validate model input before process/device creation; prompt and chunk budget are mandatory."""
+    """Validate model input before process/device creation; only the website resolves WAM execution settings."""
     if tool == 'control_gripper':
         return gripper.resolve(args)
     if tool == 'load_arms_position':
         return arm_restore.resolve(args)
-    fields = ({'prompt', 'max_chunks', 'timeout_s', 'expected_execute_steps'} | WAM_DEFAULTS.keys()
-              if tool == 'wam_operate' else {'timeout_s'} | ZERO_DEFAULTS.keys())
+    if tool == 'wam_operate':
+        if not isinstance(args, dict) or args.keys() != {'prompt', 'max_chunks'}:
+            raise HttpError(400, 'WAM 只接受 prompt 和 max_chunks，其他参数由 Cobot Magic 网页配置')
+        if not isinstance(args['prompt'], str) or not args['prompt'].strip() or len(args['prompt']) > 8000:
+            raise HttpError(400, 'prompt 必须为非空字符串，最多 8000 字符')
+        if type(args['max_chunks']) is not int or not 1 <= args['max_chunks'] <= 10000:
+            raise HttpError(400, 'max_chunks 必须为 1–10000 的整数')
+        return dict(args)
+    fields = {'timeout_s'} | ZERO_DEFAULTS.keys()
     if not isinstance(args, dict) or args.keys() - fields:
         raise HttpError(400, '未知机械臂工具参数')
     def number(key, low, high, integer=False):
@@ -50,35 +49,11 @@ def resolve(tool, args):
         if (type(v) not in ((int,) if integer else (int, float))
                 or not math.isfinite(v) or not low <= v <= high):
             raise HttpError(400, f'{key} 必须在 {low}–{high} 之间' + ('且为整数' if integer else ''))
-    values = {**(WAM_DEFAULTS if tool == 'wam_operate' else ZERO_DEFAULTS), **args}
+    values = {**ZERO_DEFAULTS, **args}
     number('timeout_s', .1, 600)
-    if tool == 'arms_zero':
-        number('speed_percent', 1, arm_zero.MAX_SPEED_PERCENT, integer=True)
-        if type(values.get('open_grippers')) is not bool:
-            raise HttpError(400, 'open_grippers 必须为布尔值；默认 true，会释放持物')
-        return values
-    if not isinstance(values.get('prompt'), str) or not 1 <= len(values['prompt'].strip()) <= 10000:
-        raise HttpError(400, 'prompt 必须为非空字符串，最多 10000 字符')
-    number('max_chunks', 1, 1000, True)
-    if values['control_mode'] not in ('movej', 'movejs'):
-        raise HttpError(400, 'control_mode 支持 movej 或 movejs')
-    if values['smooth_method'] not in ('none', 'spline', 'savgol', 'butter'):
-        raise HttpError(400, '不支持的 smooth_method')
-    for key, low, high in [('action_dt', .01, .2), ('model_fps', 1, 60), ('wait_tol_deg', .1, 5),
-                          ('smooth_factor', 0, 1), ('v_max', .01, 3), ('outlier_threshold', .1, 30),
-                          ('butter_cutoff', .01, 40), ('left_gripper_scale', 0, 1),
-                          ('right_gripper_scale', 0, 1), ('gripper_close_threshold', 0, .08)]:
-        number(key, low, high)
-    number('savgol_window', 3, 101, True)
-    number('savgol_order', 1, 10, True)
-    if values['savgol_window'] % 2 != 1 or values['savgol_order'] >= values['savgol_window']:
-        raise HttpError(400, 'savgol_window 必须为奇数且大于 savgol_order')
-    if values['butter_cutoff'] >= .5 / values['action_dt']:
-        raise HttpError(400, 'butter_cutoff 必须低于控制频率的一半')
-    if type(values['save_prediction_video']) is not bool:
-        raise HttpError(400, 'save_prediction_video 必须为布尔值')
-    if 'expected_execute_steps' in values:
-        number('expected_execute_steps', 1, 10000, True)
+    number('speed_percent', 1, arm_zero.MAX_SPEED_PERCENT, integer=True)
+    if type(values.get('open_grippers')) is not bool:
+        raise HttpError(400, 'open_grippers 必须为布尔值；默认 true，会释放持物')
     return values
 
 
@@ -100,7 +75,9 @@ class ArmWorker:
         if tool == 'load_arms_position':
             request['target'] = target
         if finish is not None:
-            request.update(monitored=True, parent_pid=os.getpid())
+            request['monitored'] = True
+        if tool == 'wam_operate':
+            request['parent_pid'] = os.getpid()
         if operator_stop is not None:
             request['operator_interrupt'] = True
         request_path = directory / 'request.json'

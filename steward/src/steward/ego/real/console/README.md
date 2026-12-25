@@ -6,7 +6,7 @@
 
 设备与接口下方的“已支持的工具”面板从当前真机运行时读取动作工具列表，可折叠查看。右侧默认显示“操作员对话”；切换到 `System prompt` 可查看实际配置的系统提示词和单独列出的首轮操作说明（Harness 在请求时追加的工具声明等内容不包含在此配置预览中）；`Task context` 可编辑和保存任务位置、物料等上下文。切换页签保留对话、任务草稿和折叠状态，不会触发模型或设备调用，停止任务按钮在三个页签中始终可见。
 
-操作员对话默认跟随最新消息。手动向上滚动时暂停跟随，切换页签再返回也保留阅读位置。滚回底部或开启新会话后恢复跟随。
+操作员对话收到新消息、工具返回或新增 Thinking 时会强制滚到底部，即使刚才在翻阅历史。消息重新排版或 WAM 监控栏改变高度后，已滚到底部的会话仍显示最新内容。手动翻阅历史时，单独更新监控进度或 Token 用量会保留阅读位置。WAM 监控默认用两行显示进度和最近事件，优先展示告警。点击监控栏可展开或收起目标、错误和最近三条事件。
 
 操作员对话页签右上角的“新会话”会清空页面对话和输入草稿，下一条消息创建新的 DSH 会话，不携带旧对话历史。已保存的 Task context、设备连接、运动故障状态和磁盘中的旧会话日志均保留。任务执行期间按钮禁用，服务端也拒绝重置。
 
@@ -20,7 +20,7 @@
 
 每轮目录内有一个 JSON 和一个同名 Markdown 文件，以及该轮各次 WAM 的视频。文件按会话实际轮次编号，未开启录制的轮次会跳过。
 
-- `turn-0001.md` 按时间展示操作员指令、Thinking、工具调用、Agent 回复和系统消息。可展开长 Thinking、调用参数和返回详情。每次 WAM 都有独立的三路视频相对链接，复制整个目录即可保留关联。文末列出本轮及截至本轮的会话累计 Token 用量。
+- `turn-0001.md` 按时间展示操作员指令、Thinking、工具调用、Agent 回复和系统消息。可展开长 Thinking、调用参数和返回详情。每次 WAM 都有独立的三路视频相对链接，复制整个目录即可保留关联。“本轮视觉调用”按 `monitor_wait`、`observe_robot` 及各服务的 `analyze_scene` 列出调用次数、失败或未返回次数、返回的图片条目数和 Token 归属。每次 WAM 下方另列该操作的统计，优先按操作 ID 关联，没有 ID 时按调用发起时间归入对应操作。操作前后的独立观察只计入本轮。录像帧、历史图片重传和后台定时推理不计入工具调用表。文末列出本轮及截至本轮的会话累计 Token 用量。
 - `turn-0001.json` 包含本轮起止时间、停止标记、消息原文、工具名、入参、完整返回、调用和返回时间、能与界面匹配的 Thinking 及其时间。时间字段用 Unix 秒。每轮结束写入 `token_usage`（本轮）和 `session_token_usage`（截至本轮的会话累计，含未开启录制的轮次）。两者均含主 Agent、监控 Agent 及合计的输入、输出、总量。缺失时查看 `partial` 和 `missing`。
 - 每次 WAM 运行独立生成 `任务名_YYYYMMDD-HHMMSS-微秒_相机名.mp4`。三路共享同一主机本地开始时间，分别为 `head`、`left_wrist`、`right_wrist`。优先按当前 `factory-wam-operation` 表格中的 prompt 匹配任务名，未匹配时使用 prompt。每轮 JSON 的 `wam` 数组关联操作 ID、实际起止时间、执行结果与各路文件。无 WAM 时不生成视频。
 - 录制跟随 WAM 执行线程，覆盖异步 `wam_start` 和同步 `wam_operate`。复用控制台在线 JPEG 快照，按接收时间编码 H.264，当前配置每路约 10 帧/秒。视频编码在独立线程运行，队列满时丢帧并计数。无法启动录制时不发送该轮指令。运行中缺失相机或编码失败时保留其余记录，界面和 `recording_errors` 报告异常。强制杀进程可能丢失尚未写完的本轮记录。
@@ -54,9 +54,11 @@ PYTHONPATH=steward/src steward/.venv/bin/python -m steward.ego.real.console --ke
 
 按钮请求 `POST /api/arms/enable`，携带当前连接代次、一次性请求值和当前故障编号。手动恢复不经过模型，未注册为工具。独立 worker 在激活和使能期间同时持有 Piper 和遥操作互斥锁。
 
-默认配置先调用 Cobot Magic 控制台的“一键激活系统”。本机 5000 端口的控制台服务需要已启动。`system_activate_url` 指向 `POST /api/system/activate`，服务会按需启动相机、等待 ROS Master、恢复 CAN 接口并启动缺失的机械臂节点，检查相机、左右主臂和从臂反馈。激活会清除遥操作暂停标记，释放互斥锁后可能恢复主从跟随。激活失败或超时会阻止后续复位和使能。超时后原服务可能仍在处理，请先检查其状态。未配置该地址的部署沿用直接恢复双臂的流程。加载配置和定期刷新 CAN 接口状态均不会触发激活。
+默认的 Agilex Cobot Magic 配置通过已上线的 `can_left` 和 `can_right` 直接使能左右从臂，不要求连接遥操作主臂，不调用网站的“一键激活系统”，也不启动相机、ROS 节点或主从跟随。加载配置和定期刷新 CAN 状态均不会触发使能。
 
-确认激活后，Steward 仅对处于电子急停的从臂发送复位，等待 2.5 秒再按需使能。驱动连续 6 秒核验左右臂状态和 12 个关节的独立反馈，成功后仅清除对应的双臂软件故障。Steward 不会发送运动、归零、夹爪指令或重试历史任务。底盘和升降故障保留。
+需要整机激活的部署可显式配置 `system_activate_url`。这会先调用 Cobot Magic 网站的 `POST /api/system/activate`，检查相机、ROS、主臂和从臂。整机激活可能恢复主从跟随。激活失败或超时会阻止后续复位和使能。超时后原服务可能仍在处理，请先检查其状态。
+
+Steward 仅对处于电子急停的从臂发送复位，复位后等待 2.5 秒再按需使能。驱动连续 6 秒核验左右臂状态和 12 个关节的独立反馈，成功后仅清除对应的双臂软件故障。Steward 不会发送运动、归零、夹爪指令或重试历史任务。底盘和升降故障保留。
 
 其他硬件故障、反馈缺失或使能未保持均报告失败，保留运动锁。两侧可能已部分恢复，请保持支撑并检查运行日志。关闭页面不会中断已开始的恢复。页面没有登录认证，请仅向可信操作员开放。双臂复位及使能使用 [Piper SDK](https://github.com/agilexrobotics/piper_sdk/blob/master/assets/double_piper.MD)。
 
@@ -71,7 +73,7 @@ PYTHONPATH=steward/src steward/.venv/bin/python -m steward.ego.real.console --ke
 | `move_for_duration` | `direction`、`duration_s`；可选 `speed` | 底盘按自身坐标系定时移动；默认速度 0.2，上限 0.5，到时发送零速度 |
 | `get_lift_state` | 无参数 | 只读查询升降柱编码器高度（mm）、转速、电流、上下限位和故障位 |
 | `lift_move` | `action: "height"`、`height_mm`（整数 0–750）、`timeout_s`；或者 `action: "home"`、`timeout_s`。两种动作均可选 `speed_rpm`（整数 1–1000，默认 900） | height 是绝对高度；home 真实向下运行至限位并归零，不能带 height_mm；不会自动 home |
-| `wam_operate` | `prompt`、`max_chunks`、`timeout_s`，其他通用参数可选 | 执行 WAM 双臂动作，不自动归零；详见下方部署说明 |
+| `wam_operate` | `prompt`、`max_chunks` | 按网页已保存的其他配置执行双臂操作，等待结果，不自动归零 |
 | `control_gripper` | `side` 为 `left`、`right` 或 `both`，`action` 为 `open` 或 `close`，均必填 | 单独开闭选中的夹爪，不移动关节，不等待开合到位 |
 | `record_arms_position` | `name`、`comment`（均必填） | 仅采集并保存一组双臂姿态，同名报错，不覆盖 |
 | `list_arms_positions` | 无 | 查询当前真机已保存的姿态及录制参数，不连接设备 |
@@ -82,7 +84,7 @@ PYTHONPATH=steward/src steward/.venv/bin/python -m steward.ego.real.console --ke
 | `ego_state` | 无 | 读取配置、限速、当前动作、最近结果及本次开机的升降归零记录，不测量实时位姿 |
 | `body_stop` | 无 | 取消本轮动作、等待停止反馈，本轮不再接受运动 |
 
-坐标导航、升降、WAM 和双臂归零的 `timeout_s` 必填，范围 0.1–600 秒；导航该期限从目标发送后计时，连接与配置另有短期限。导航位置容差为 0.001–1 米，朝向容差为 0.1–30 度。地图必须已加载且定位有效，不会自动切换地图或接管其他客户端正在执行的任务。应保证同一底盘只有一个运动控制端。升降柱只在操作员明确要求时执行下行归零。主机和升降柱通常同时上电，单独断电后不能沿用旧的零点记录。
+坐标导航、升降和双臂归零的 `timeout_s` 必填，范围 0.1–600 秒；导航该期限从目标发送后计时，连接与配置另有短期限。导航位置容差为 0.001–1 米，朝向容差为 0.1–30 度。地图必须已加载且定位有效，不会自动切换地图或接管其他客户端正在执行的任务。应保证同一底盘只有一个运动控制端。升降柱只在操作员明确要求时执行下行归零。主机和升降柱通常同时上电，单独断电后不能沿用旧的零点记录。
 
 Agent 必须检查返回的 `state === "succeeded"` 后再执行后续动作。导航完成依据新任务的执行／终态和实测目标误差；失败、定位丢失、暂停、超时都不能作为成功。停止反馈分别报告控制器取消确认、寄存器写入确认和可获得的停止测量；导航取消确认不等于物理停稳。任何执行失败会保留故障并拒绝继续运动，需操作员确认停稳并检查现场后明确清除软件故障。未知结果不得自动重发。
 
@@ -176,7 +178,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 | 当前工具 | 人工停止处理 |
 | --- | --- |
-| `wam_start`、`wam_operate` | 向本次 worker 写入独立停止标记，在动作发送前检查，阻塞时用 SIGINT 中断。停止后续动作并断开本次推理连接，不等 chunk 结束，不主动失能、归零或开爪。已发送的单步目标仍可能执行。 |
+| `wam_start`、`wam_operate` | 请求 Cobot Magic 网页停止当前客户端并检查退出状态。只停止后续动作下发，不发电子急停，不保证物理停稳。 |
 | `run_composite_skill` | 中断进行中的各设备动作并取消剩余步骤。已经发出的开爪指令无法撤回。停止后检查 `steps` 中各设备反馈。 |
 | `load_arms_position`、`arms_zero` | 中断插值或归零。对已经下发过关节目标的手臂，读取新的双臂 CAN 反馈，用实测关节角覆盖原目标，连续检查 5 次反馈，容差 1°。不改变夹爪目标。反馈缺失、保持失败或无法确认时，机械臂可能继续运动。 |
 | `control_gripper` | 阻止尚未下发的开合动作。已经发出的单次指令无法撤回。 |
@@ -185,7 +187,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 | `lift_move` | 请求停止，检查连续两次零转速反馈。 |
 | 只读工具和监控 | 取消本轮读取和等待，同时停止当前仍在后台运行的 WAM。 |
 
-人工停止与 Agent 的 `wam_finish` 分开处理，后者按 chunk 正常收尾。Agent 的 `body_stop`、页面离线、超时和执行故障沿用原有取消或故障处理，可能触发双臂电子急停并导致下落。人工停止依赖浏览器、网络和驱动响应，无法保证即时物理停稳，不能替代硬件急停。双臂使能按钮独立于 Agent 回合。
+人工停止会中止本轮并保留故障。Agent 的 `wam_finish` 用于正常提前结束并复核结果。WAM 取消、超时或通信失败时会请求网页停止，无法确认时必须检查现场和网页客户端。停止依赖浏览器、网络和驱动响应，不能替代硬件急停。双臂使能按钮独立于 Agent 回合。
 
 ### 工具和观测
 
@@ -194,7 +196,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 - `observe_robot` 查看最新画面或按 `event_id` 和 `offset_s` 回看。相机 ID 用逗号分隔，例如 `head,right_wrist`。每路最多保留 80 张 JPEG，时间依据主机接收时刻。选择离目标时间 0.5 秒以内的帧，各路接收时间差最多 0.35 秒。相机离线、画面过期、重复帧持续超过配置时限或时间差过大会拒绝观测。快照接口没有曝光时间，无法证明传感器同步。
 - `analyze_scene` 向指定的视觉后端请求一次独立观察。可用 `STEWARD_LOCAL_VLM_BASE_URL` 和 `STEWARD_LOCAL_VLM_MODEL` 注册兼容 OpenAI Chat Completions 的本地视觉服务，密钥可放入 `STEWARD_LOCAL_VLM_KEY`。服务需支持 JPEG 数据 URL，并返回含 `status`（normal、attention 或 unknown）和 `evidence` 的 JSON 对象。未配置时不会自动转发到其他服务。
 
-默认 `events` 模式仅检测事件。夹爪触发依据双臂 CAN 开度变化和 WAM 目标变化，分别标注 measured 和 commanded。默认阈值为 3 毫米，同一方向连续变化合并。默认 WAM 执行时每 4 秒触发检查，其他阶段每 15 秒检查，连续 20 秒无新 chunk 或夹爪变化触发提醒。选用 local 或 deepseek 时按间隔进行后台视觉判断，前次请求未结束时跳过新采样。DEBUG 和 PROGRESS 不唤醒模型。ATTENTION 默认唤醒，可用 `wake_attention=false` 关闭。DECISION_REQUIRED 和 CRITICAL 始终唤醒等待。同步导航等工具仍需等调用返回才能处理已收集的事件。
+默认 `events` 模式仅检测事件。网页 WAM 只通过双臂 CAN 实测开度变化触发夹爪事件，标注 measured。默认阈值为 3 毫米，同一方向连续变化合并。默认 WAM 执行时每 4 秒触发检查，其他阶段每 15 秒检查，连续 20 秒无新 chunk 或夹爪变化触发提醒。选用 local 或 deepseek 时按间隔进行后台视觉判断，前次请求未结束时跳过新采样。DEBUG 和 PROGRESS 不唤醒模型。ATTENTION 默认唤醒，可用 `wake_attention=false` 关闭。DECISION_REQUIRED 和 CRITICAL 始终唤醒等待。同步导航等工具仍需等调用返回才能处理已收集的事件。
 
 主 Agent 直接看图时，所选画面会作为 DSH 附件记录并随会话发送给模型。辅助分析将画面和观察目标发送到选定后端，请求与结果保存在 `wam.log_dir/observations/<任务 ID>/<证据 ID>/`，应按现场数据要求保护和清理。日志留存独立于监控任务的生命周期。
 
@@ -215,7 +217,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 ### WAM 执行和停止
 
-`wam_start` 复用 `wam_operate` 的全部参数和串行运动限制，立即返回操作 ID。随后调用 `monitor_wait` 并传入该 ID。`wam_status` 可随时查询进度。模型推理和等待期间 WAM 连续执行，遇到监控事件不会自动暂停。判定已完成或需要正常收尾时调用 `wam_finish`，再等待终态。`finishing` 仅表示已请求结束，已经开始的 chunk 可以继续执行。VeOmni 在下一次推理前及推理返回后、执行前检查结束请求。前一块的反馈上传必须已获确认，尚未开始执行的预测可以丢弃。只有完成计数与执行报告一致时才报告 `finish_reason=chunk_boundary`，先耗尽预算则为 `budget`。
+`wam_start` 复用 `wam_operate` 的参数和串行运动限制，立即返回操作 ID。随后调用 `monitor_wait` 并传入该 ID。`wam_status` 可查询网页报告的已完成 chunk 数。监控和等待期间 WAM 持续运行。调用 `wam_finish` 后等待终态，网页可能在 chunk 中途停止。`finishing` 仅表示已请求结束。确认客户端按要求提前退出时返回 `finish_reason=web_finish`，执行完整预算时返回 `budget`。两种结果均须由 Agent 复核抓取效果。
 
 工厂采集时，Agent 结合连续画面与双臂反馈判断尝试进度。参与动作的任一手臂抬高收回到头部相机附近并趋稳时，即使有轻微晃动，也应提前请求结束。该判断由 Agent 根据技能作出，驱动不会按姿态自动停止。提前正常结束不会主动归零、张爪或发送电子急停。阻塞接口 `wam_operate` 保留给明确不需要中途监控的调用。
 
@@ -234,17 +236,17 @@ Python 测试使用模拟驱动，DSH 录制测试使用独立 HTTP 模型与设
 
 ## VeOmni WAM 与双臂归零部署
 
-`wam_operate` 必填 `prompt`、`max_chunks`（1–1000）和 `timeout_s`（0.1–600 秒）。工具还暴露关节控制模式、控制周期、模型频率校验、预期 execute_steps、平滑参数、夹爪比例和预测视频开关；定义及范围见模型工具描述。当前适配器支持 `movej` / `movejs`，机械臂速度固定 25%。zhongzm 客户端默认控制周期 `action_dt=0.05` 秒，关节平滑速度上限 `v_max=2` rad/s，`model_fps=30` 用于校验模型频率。控制台不开放 CPV 或 EEF 模式。`arms_zero` 必填 `timeout_s`，`speed_percent` 同时设置左右臂关节速度，独立于姿态加载速度和夹爪动作。每次调用省略速度时恢复默认值。`open_grippers` 可选，默认 true 会向双夹爪发送最大开度目标，可能释放持物，false 不改变夹爪目标。
+`wam_start` 和 `wam_operate` 只接受 `prompt`（非空，最多 8000 字符）与 `max_chunks`（1–10000 的整数）。操作员在 `factory-wam-operation` 的同一行维护任务名、英文指令和执行上限。任务名用于选取预设和命名录像。工具不再接收 `timeout_s`、速度、平滑或其他客户端参数。Steward 仍保留 600 秒的进程执行期限。
 
 归零前若检测到硬件急停，工具拒绝执行。归零要求连续 5 次新反馈中全部 12 个关节距零位不超过 1°。打开夹爪时仍需有效开度反馈，左右夹爪各允许 10 毫米误差。超过时返回 `gripper_arrival_confirmed=false` 和提示，不因开度偏差等待、重试或急停。关节到位不能证明持物已释放。执行中超时或非人工取消会请求双臂电子急停，机械臂可能下落。人工点击“停止任务”时请求保持实测关节角。清除软件故障不会解除硬件急停。归零过程中如已采到反馈，失败结果中的 `last_feedback` 保存最近一次关节角度、夹爪开度和误差。
 
-在[机器人 JSON](configs/agilex-cobot-magic.json) 中选择 `wam.adapter` 为 `veomni-zhongzm`。独立启动匹配的 VeOmni 服务端，默认地址为 `127.0.0.1:8000`。控制台不启动或重启模型服务。设备列表只探测端口。执行时客户端先校验握手、VeOmni 实现、Unified55 格式、双臂自由度、整块执行步数和观测分组。旧的 Cosmos 服务即使返回相同的协议名也会被拒绝。握手不包含 checkpoint 名称及具体客户端版本，切换模型后需要核对服务端启动配置。
+升级时在[机器人 JSON](configs/agilex-cobot-magic.json) 中把 `wam.adapter` 改为 `veomni-web`，以 `wam.api_url`（默认 `http://127.0.0.1:5000/api/veomni`）替代直连模型端口、版本目录和推理相机设置。保留 `python`、`python_paths`、`environment` 和 `log_dir` 供独立进程使用。先在 Cobot Magic 网页保存配置并启动服务，再加载真机检查 WAM 就绪状态。
 
-`wam.client_server_dir` 指向版本目录中的 `client_server`，当前使用 `/home/agilex/models/server-client-versions/veomni/zhongzm/client_server`。每个独立 worker 直接加载该版本的 Piper 客户端，复用原版平滑、跨块五步余弦过渡和观测回传。模型按训练配置分段重置缓存，`max_chunks` 仍按整个任务计算。控制台不读取外部客户端 JSON 中的任务、录制或运动配置。
+每次启动前通过 `GET /status` 检查服务与客户端，通过 `GET /config` 读取已保存配置，只替换 `prompt` 和 `client.max_chunks`，通过 `POST /config` 持久化并核对返回配置，再调用 `POST /client/start`。网站负责客户端、模型版本、RTC、执行速度和采集设置，包括 DAgger。即使启动失败，已保存的两个字段也可能保留。
 
-`wam.python` 指向 `piper_new` 的 Python，提供 `piper_sdk`、`pyAgxArm`、ROS、OpenCV、NumPy、SciPy、msgpack 和 websockets 15+。`piper_client_dir` 指向含 `real_robot_inference_merged.py` 的硬件库。迁移工位时核对 `host`、`port`、`python_paths`、`environment`、`log_dir`、`camera_width/height/fps`，CAN 设备和 ROS topic 取自 `arms` 与 `cameras`。Steward 不依赖 `../agent`、采集网页或旧的 Cosmos 客户端。
+网页的 `POST /client/stop` 作用于当前推理客户端。确保只有一个入口操作，不要在运行期间从另一个页面保存配置、启动或切换推理。发现客户端 PID 被替换时，Steward 报告故障，不停止其他客户端。网页不可达、退出不明或异常中止时，检查现场与网站状态后再处理故障，不自动重试。
 
-每次调用保存到 `wam.log_dir` 下独立目录，包含请求、worker 日志、最终结果，以及 WAM SDK 生成的反馈、动作和视频记录。失败结果保留日志路径；超时或强制终止后物理状态未知，必须检查现场。`factory-wam-operation` 支持大塑料袋边缘、小塑料袋边缘和胶带三项右臂抓取预设，默认每项上限 32 个 chunk。执行完 chunk 后仍需观察实际持物情况。
+Steward 在 `wam.log_dir` 下按次保存请求、进度、worker 日志和结果。推理数据由网站管理。操作员会话录制继续使用独立的三路相机录像。
 
 ## 按方向、速度、时间移动底盘
 

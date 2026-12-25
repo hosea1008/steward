@@ -103,9 +103,17 @@
         </div>
       </div>
       <div id="panel-conversation" class="agent-panel conversation-panel" role="tabpanel" aria-labelledby="tab-conversation">
-      <div id="monitor" class="notice" hidden aria-live="polite"></div>
+      <details id="monitor" class="notice" hidden>
+        <summary aria-live="polite">
+          <strong id="monitor-title"></strong>
+          <span id="monitor-preview"></span>
+        </summary>
+        <div id="monitor-body"></div>
+      </details>
       <div id="messages" class="messages" role="log" aria-label="Robot conversation">
-        <div class="welcome"><div class="welcome-icon">S</div><h3 data-i18n="welcomeTitle"></h3><p data-i18n="welcomeBody"></p></div>
+        <div id="message-list">
+          <div class="welcome"><div class="welcome-icon">S</div><h3 data-i18n="welcomeTitle"></h3><p data-i18n="welcomeBody"></p></div>
+        </div>
       </div>
       <div class="notice" id="chat-hint" hidden></div>
       <div id="token-usage" hidden>

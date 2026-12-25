@@ -63,15 +63,14 @@ def boot_cobot_magic(config: dict, emit) -> list[dict]:
         devices.append(item)
         emit('DEBUG' if status == 'reachable' else 'WARNING', 'device', label + '：' + detail, item)
     wam = config['wam']
-    name = adapter(wam).NAME
+    driver = adapter(wam)
+    name = driver.NAME
     try:
-        with socket.create_connection((wam['host'], wam['port']), timeout=config['request_timeout_s']):
-            pass
-        status, detail = 'reachable', '端口可达；调用时校验服务端协议和模型实现，未推理或使能机械臂'
-    except OSError as exc:
+        driver.ready(read_json(wam['api_url'].rstrip('/') + '/status', config['request_timeout_s']))
+        status, detail = 'reachable', '网页推理服务已就绪，执行时沿用网页保存的配置'
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         status, detail = 'unavailable', str(exc)
-    item = dict(id='wam', name=name, address=f"ws://{wam['host']}:{wam['port']}",
-                status=status, detail=detail)
+    item = dict(id='wam', name=name, address=wam['api_url'], status=status, detail=detail)
     devices.append(item)
     emit('DEBUG' if status == 'reachable' else 'WARNING', 'device', name + '：' + detail, item)
     return devices

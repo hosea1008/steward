@@ -104,7 +104,68 @@ def _tokens(record):
     return '\n'.join(rows)
 
 
-def _videos(operations):
+_VISION_TOOLS = {
+    'monitor_wait': ('`monitor_wait`', '主 Agent'),
+    'observe_robot': ('`observe_robot`', '主 Agent'),
+    'deepseek': ('`analyze_scene`（DeepSeek）', '监控 Agent'),
+    'local': ('`analyze_scene`（本地模型）', '监控 Agent'),
+    'unknown': ('`analyze_scene`（未指定服务）', '监控 Agent'),
+}
+
+
+def _vision_counts(record):
+    """Count returned frame metadata once per tool call, never nested event history or video frames."""
+    operations = record['wam']
+    by_id = {op['operation_id']: i for i, op in enumerate(operations) if op.get('operation_id')}
+    overall, per_operation = {}, [{} for _ in operations]
+    for message in record['messages']:
+        tool = message.get('tool')
+        if tool not in ('monitor_wait', 'observe_robot', 'analyze_scene'):
+            continue
+        args = message['input'] if isinstance(message.get('input'), dict) else {}
+        if tool == 'analyze_scene':
+            provider = args.get('provider')
+            tool = provider if provider in ('deepseek', 'local') else 'unknown'
+        try:
+            result = json.loads(message['text'])
+        except (ValueError, RecursionError):
+            result = None
+        frames = result.get('frames') if isinstance(result, dict) else None
+        images = len(frames) if isinstance(frames, list) else 0
+        failed = (message.get('status') in ('error', 'failed') or not message.get('result_at')
+                  or not isinstance(result, dict) or result.get('state') == 'failed')
+
+        # A terminal monitor_wait may be issued after its WAM worker has stopped.
+        operation_id = args.get('operation_id')
+        if operation_id:
+            index = by_id.get(operation_id) if isinstance(operation_id, str) else None
+        else:
+            index = next((i for i, op in enumerate(operations)
+                          if op['started_at'] <= message['t'] <= op['ended_at']), None)
+        groups = [overall]
+        if index is not None:
+            groups.append(per_operation[index])
+        for group in groups:
+            counts = group.setdefault(tool, dict(calls=0, failed=0, images=0))
+            counts['calls'] += 1
+            counts['failed'] += int(failed)
+            counts['images'] += images
+    return overall, per_operation
+
+
+def _vision_table(counts):
+    rows = ['| 调用 | 调用次数 | 失败或未返回 | 图片数量 | Token 归属 |',
+            '| --- | ---: | ---: | ---: | --- |']
+    for key, (label, agent) in _VISION_TOOLS.items():
+        if key in counts:
+            item = counts[key]
+            rows.append(f"| {label} | {item['calls']} | {item['failed']} | {item['images']} | {agent} |")
+    totals = [sum(item[field] for item in counts.values()) for field in ('calls', 'failed', 'images')]
+    rows.append(f'| **合计** | **{totals[0]}** | **{totals[1]}** | **{totals[2]}** | — |')
+    return '\n'.join(rows)
+
+
+def _videos(operations, per_operation):
     labels = {'head': '头部', 'left_wrist': '左腕', 'right_wrist': '右腕'}
     for index, op in enumerate(operations, 1):
         yield f"### {index:02} · {_plain(op['task'])}"
@@ -118,6 +179,8 @@ def _videos(operations):
             else:
                 links.append(f'{name} · 无视频')
         yield '　·　'.join(links)
+        if per_operation[index - 1]:
+            yield _vision_table(per_operation[index - 1])
         yield _details('WAM 指令、执行结果与录像详情', _code(op))
 
 
@@ -129,7 +192,12 @@ def render_turn(record, json_file):
                 f"会话 `{record['session_id'] or '—'}`　·　[原始 JSON](./{quote(json_file)})"]
     if record['recording_errors']:
         sections.append('> **录制异常**\n' + '\n'.join('> - ' + _plain(e) for e in record['recording_errors']))
+    overall, per_operation = _vision_counts(record)
+    if overall:
+        sections += ['## 本轮视觉调用', _vision_table(overall),
+                     '图片按工具返回的画面条目计数，含独立分析使用的图片。调用次数含失败和未返回的请求。'
+                     '不含录像帧、历史图片重传或后台定时推理。Token 归属表示用量记在哪一栏。']
     if record['wam']:
-        sections += ['## WAM 录像', *_videos(record['wam'])]
+        sections += ['## WAM 录像', *_videos(record['wam'], per_operation)]
     sections += ['## 操作员对话', *_conversation(record['messages']), '---', '## Token 用量', _tokens(record)]
     return '\n\n'.join(sections).rstrip() + '\n'

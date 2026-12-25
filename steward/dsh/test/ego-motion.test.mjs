@@ -104,7 +104,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.match(JSON.stringify(request.messages), /manhattan-navigation/)
       if (step === 7) {
         const loaded = JSON.stringify(request.messages.filter(m => m.role === 'tool'))
-        assert.match(loaded, /use the right arm to pick up the tape from the box/)
+        assert.match(loaded, /use the right arm to pick up the tape pack from the box in the bottom center/)
         assert.match(loaded, /无需用完所有 chunk/)
         assert.match(loaded, /收回到头部相机附近.*轻微晃动/)
         assert.match(loaded, /保持当前姿态，不自动归零或松爪/)
@@ -123,7 +123,7 @@ test('console native calls carry tool descriptions and the saved context on ever
         { name: 'navigate_to_pose', arguments: {x: 1.2, y: -0.4, heading_deg: 90, map_name: 'fixture-map', timeout_s: 20, position_tolerance_m: 0.05, heading_tolerance_deg: 2, linear_speed_m_s: .5, angular_speed_rad_s: .8} },
         { name: 'lift_move', arguments: {action: 'height', height_mm: 220, speed_rpm: 350, timeout_s: 15} },
         { name: 'skill', arguments: {name: 'factory-wam-operation'} },
-        { name: 'wam_operate', arguments: {prompt: 'use the right arm to pick up the tape from the box', max_chunks: 32, timeout_s: 600} },
+        { name: 'wam_operate', arguments: {prompt: 'use the right arm to pick up the tape pack from the box in the bottom center', max_chunks: 128} },
         { name: 'arms_zero', arguments: {timeout_s: 30, speed_percent: 35} },
         { name: 'move_for_duration', arguments: {direction: 'backward', speed: .3, duration_s: 2} },
         { name: 'record_arms_position', arguments: {name: '准备', comment: '右臂靠近工作台'} },
@@ -133,7 +133,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       ]
       calls[17] = { name: 'monitor_capabilities', arguments: {} }
       calls[18] = { name: 'monitor_manage', arguments: {action: 'start', goal: '识别模拟物料'} }
-      calls[19] = { name: 'wam_start', arguments: {prompt: 'fixture', max_chunks: 2, timeout_s: 30} }
+      calls[19] = { name: 'wam_start', arguments: {prompt: 'fixture', max_chunks: 2} }
       calls[20] = { name: 'monitor_wait', arguments: {cameras: 'head', include_arm_state: true, include_arm_render: true, operation_id: '0123456789abcdef0123'} }
       calls[21] = { name: 'observe_robot', arguments: {include_arm_state: true} }
       calls[22] = { name: 'wam_finish', arguments: {operation_id: '0123456789abcdef0123'} }
@@ -155,7 +155,7 @@ test('console native calls carry tool descriptions and the saved context on ever
         assert.match(skill, /run_composite_skill.*并行执行.*steward-composite.*name: place_small_in_bin/s)
         assert.match(skill, /name: fixture_open/)
         assert.match(skill, /移动到目标位置.*name: move_to_target.*move_for_duration.*manhattan_navigation.*height_mm: \$height_mm/s)
-        assert.match(skill, /起终朝向差不超过 5°.*自动横移.*0\.2 m\/s.*遇阻停止/)
+        assert.match(skill, /起终朝向差不超过 5°.*自动横移.*0\.3 m\/s.*遇阻停止/)
         assert.match(skill, /右臂下放小物体姿态/)
         assert.match(skill, /右臂下放大物体姿态/)
       }
