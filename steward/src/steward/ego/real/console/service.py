@@ -184,9 +184,15 @@ class Console:
                     raise ValueError('快照接口未返回完整 JPEG 图像')
                 with self.lock:
                     first = camera['id'] not in self.frames
+                    turn = None
                     if self.agent and hasattr(self.agent, 'frames'):
                         self.agent.frames.received(camera['id'], data)
+                        if (self.camera_health.get(camera['id'])
+                                and time.monotonic() - self.health_at <= self.config['stale_after_s']):
+                            turn = getattr(self.agent.motion, 'wam_recorder', None)
                     self.frames[camera['id']] = (data, time.monotonic(), time.time())
+                if turn:
+                    turn.frame(camera['id'], data)
                 if first or failure:
                     self.emit('DEBUG', 'camera', camera['name'] + '快照接收正常', {'bytes': len(data)})
                 failure = None
@@ -308,19 +314,22 @@ class Console:
             finally:
                 self.lifecycle.release()
 
-    def chat(self, text, generation=None, owner=None):
+    def chat(self, text, generation=None, owner=None, record=False):
         """Accept messages only while the selected configuration remains connected."""
-        with self._operator_action(), self.lock:
-            if self.phase != 'connected' or self.agent is None:
-                raise HttpError(409, '请先加载配置并启用 Agent')
-            if generation != self.generation or type(generation) is not int:
-                raise HttpError(409, '配置已切换，请刷新页面')
-            if not isinstance(owner, str) or not re.fullmatch('[a-f0-9]{32}', owner):
-                raise HttpError(400, '缺少任务页面标识，请刷新控制台')
-            result = self.agent.send(text)
-            self.owner = owner
-            self.expires = time.monotonic() + HEARTBEAT_TIMEOUT_S
-            self.enable_nonce = secrets.token_urlsafe(24)
+        with self._operator_action():
+            with self.lock:
+                if self.phase != 'connected' or self.agent is None:
+                    raise HttpError(409, '请先加载配置并启用 Agent')
+                if generation != self.generation or type(generation) is not int:
+                    raise HttpError(409, '配置已切换，请刷新页面')
+                if not isinstance(owner, str) or not re.fullmatch('[a-f0-9]{32}', owner):
+                    raise HttpError(400, '缺少任务页面标识，请刷新控制台')
+            # Pin the generation, but never hold the camera lock through recording setup.
+            result = self.agent.send(text, record=True) if record else self.agent.send(text)
+            with self.lock:
+                self.owner = owner
+                self.expires = time.monotonic() + HEARTBEAT_TIMEOUT_S
+                self.enable_nonce = secrets.token_urlsafe(24)
             return result
 
     def skill_detail(self, name, generation):

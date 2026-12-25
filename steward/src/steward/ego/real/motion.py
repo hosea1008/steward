@@ -82,6 +82,7 @@ class Motion:
         self.config, self.emit, self.enabled = config, emit, enabled
         self.positions_dir = (positions_root or Path(__file__).resolve().parents[4] / 'var' / 'arm-positions') / config['id']
         self.recording = False
+        self.wam_recorder = None
         self.reading_lift = False
         self.lift_origin = LiftOrigin(config, lift_origin_dir, emit)
         self.navigation_factory, self.lift_factory = navigation_factory, lift_factory
@@ -479,6 +480,12 @@ class Motion:
     def _drive(self, tool, args, target, peer_gone, task=None):
         result = None
         cancelled = lambda: self.cancel.is_set() or peer_gone()
+        recorder = self.wam_recorder if tool == 'wam_operate' else None
+        if recorder:
+            try:
+                recorder.wam_started(args['prompt'], task.operation['operation_id'] if task else None)
+            except Exception as exc:
+                recorder.errors.append(f'WAM 录像启动失败。{exc}')
         try:
             homing = tool == 'lift_move' and args['action'] == 'home'
             if homing:
@@ -487,7 +494,7 @@ class Motion:
                 self.lift_origin.invalidate()
             if tool == composite.TOOL:
                 result = composite.run(args['name'], target, self._run_driver, cancelled, self.operator_stop,
-                                       ranger=self.config['model'] == 'agilex-cobot-magic')
+                                       route_factory=self._route_driver, ranger=self.config['model'] == 'agilex-cobot-magic')
             else:
                 result = self._run_driver(tool, args, target, cancelled, self.operator_stop, task)
             if homing and result['state'] == 'succeeded' and not cancelled():
@@ -499,6 +506,11 @@ class Motion:
         except Exception as exc:
             result = {'state': 'failed', 'error': str(exc), 'physical_result': 'unknown'}
         finally:
+            if recorder:
+                try:
+                    recorder.wam_ended(result)
+                except Exception as exc:
+                    recorder.errors.append(f'WAM 录像结束失败。{exc}')
             with self.lock:
                 if task:
                     task.ended(result or {'state': 'failed', 'physical_result': 'unknown'})
@@ -510,8 +522,13 @@ class Motion:
         self.emit('INFO' if result['state'] == 'succeeded' else 'ERROR', 'motion', '执行结果 ' + tool, result)
         return result
 
-    def _run_driver(self, tool, args, target, cancelled, operator_stop, task=None, *, on_failure=lambda: None):
-        """Close this driver only. The caller releases motion ownership after all drivers settle."""
+    def _route_driver(self, sequence, cancelled):
+        factory = self.lateral_factory if any(tool == 'lateral_shift' for tool, _ in sequence) else self.navigation_factory
+        return factory(self.config['navigation'], cancelled)
+
+    def _run_driver(self, tool, args, target, cancelled, operator_stop, task=None, *,
+                    on_failure=lambda: None, route=None, next_goal=None):
+        """Stop on failure. The composite closes a shared route after its last attempted leg."""
         driver = None
         result = None
         try:
@@ -522,8 +539,8 @@ class Motion:
                 result = self.read_navigation_state(args, cancelled)
             elif tool in ('navigate_to_pose', 'lateral_shift'):
                 factory = self.lateral_factory if tool == 'lateral_shift' else self.navigation_factory
-                driver = factory(self.config['navigation'], cancelled)
-                result = driver.navigate(args)
+                driver = route if route is not None else factory(self.config['navigation'], cancelled)
+                result = driver.shift(args, next_goal) if tool == 'lateral_shift' else driver.navigate(args)
             elif tool == 'move_for_duration':
                 driver = self.timed_move_factory(self.config['navigation'], cancelled)
                 result = driver.move(args)
@@ -560,8 +577,17 @@ class Motion:
                     result['stop'] = {'error': str(stop_error), 'physical_stop_confirmed': False}
                     if isinstance(stop_error, (LiftError, NavigationError, TimedMoveError)) and stop_error.feedback is not None:
                         result['stop']['feedback'] = stop_error.feedback
+            if isinstance(exc, NavigationError) and exc.feedback and 'pose_check' in exc.feedback:
+                check = exc.feedback['pose_check']
+                self.emit('ERROR', 'navigation',
+                          f"{exc}，里程计 {check['odom']}，地图定位 {check['map_pose']}", check)
+            elif isinstance(exc, NavigationError) and exc.feedback and 'path_check' in exc.feedback:
+                check = exc.feedback['path_check']
+                self.emit('ERROR', 'navigation', f"{exc}，起点 {check['start']}，里程计 {check['odom']}", check)
         finally:
-            if driver is not None:
+            if route is not None and getattr(route, 'timings_ms', None):
+                self.emit('DEBUG', 'navigation', tool + ' 分阶段耗时（毫秒）', dict(route.timings_ms))
+            if driver is not None and route is None:
                 try:
                     driver.close()
                 except Exception as close_error:

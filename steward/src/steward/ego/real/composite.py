@@ -9,6 +9,7 @@ from .drivers.lateral import MAX_SHIFT_SPEED, angle_error, lateral_axis
 
 TOOL = 'run_composite_skill'
 _DESTINATION = {'x', 'y', 'heading_deg', 'height_mm'}
+_SHIFT_CORNER_TOLERANCE_M = .10
 
 
 @dataclass(frozen=True)
@@ -96,7 +97,8 @@ def _waypoints(pose, goal, allow_shift=False):
 
         negligible = min(.01, goal['position_tolerance_m'] / 2)
         if axis == 'x' and abs(goal['y'] - pose['y']) > negligible:
-            yield shift(dict(goal, y=pose['y'], heading_deg=pose['heading_deg']))
+            yield shift(dict(goal, y=pose['y'], heading_deg=pose['heading_deg'],
+                             position_tolerance_m=_SHIFT_CORNER_TOLERANCE_M))
             yield 'navigate_to_pose', goal
         else:
             if axis == 'y' and abs(goal['x'] - pose['x']) > negligible:
@@ -133,7 +135,7 @@ def _confirmed(tool, args, result):
     return tool in ('load_arms_position', 'arms_zero') and result.get('arrival_confirmed') is True
 
 
-def run(name, plan, drive, cancelled, operator_stop, *, ranger=False):
+def run(name, plan, drive, cancelled, operator_stop, *, route_factory, ranger=False):
     """Keep one motion reservation until all stages have settled or the sequence stops."""
     stages, targets = plan
     interrupt = _GroupStop(operator_stop)
@@ -142,11 +144,12 @@ def run(name, plan, drive, cancelled, operator_stop, *, ranger=False):
     def halted():
         return interrupt.is_set() or cancelled()
 
-    def execute(step):
+    def execute(step, route=None, next_goal=None):
         tool, args = step
         try:
             target = targets[args['name'], args['follow_gripper']] if tool == 'load_arms_position' else None
-            feedback = drive(tool, args, target, halted, interrupt, on_failure=interrupt.failed.set)
+            feedback = drive(tool, args, target, halted, interrupt, on_failure=interrupt.failed.set,
+                             route=route, next_goal=next_goal)
             if not _confirmed(tool, args, feedback):
                 interrupt.failed.set()
                 if feedback.get('state') != 'failed':
@@ -191,15 +194,27 @@ def run(name, plan, drive, cancelled, operator_stop, *, ranger=False):
             sequence = list(_waypoints(pose, other[1], allow_shift))
         else:
             sequence = [other]
-        # One lift spans the entire sequence. Never queue the final goal before corner success.
+        # Only this travel group owns a shared transport. An inert task is not a dispatched goal.
+        shared = other[0] == 'manhattan_navigation' and name == 'move_to_target' and len(sequence) == 2
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix='composite-lift') as pool:
-            future = pool.submit(execute, lift)
+            route = route_factory(sequence, halted) if shared else None
             branch = []
-            for step in sequence:
-                if halted():
-                    interrupt.failed.set()
-                    break
-                branch.append(execute(step))
+            try:
+                future = pool.submit(execute, lift)
+                for index, step in enumerate(sequence):
+                    if halted():
+                        interrupt.failed.set()
+                        break
+                    ahead = sequence[1][1] if shared and index == 0 and step[0] == 'lateral_shift' else None
+                    branch.append(execute(step, route, ahead))
+            finally:
+                if route is not None:
+                    try:
+                        route.close()
+                    except Exception as exc:
+                        interrupt.failed.set()
+                        branch.append(dict(tool='navigation_cleanup', arguments={},
+                                           result=dict(state='failed', error=str(exc))))
             results.extend((future.result(), *branch))
     report = dict(name=name, steps=results)
     if any(step['tool'] == 'control_gripper' and step['arguments']['action'] == 'open' for step in results):

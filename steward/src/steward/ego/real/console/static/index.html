@@ -121,8 +121,15 @@
       <form id="composer" class="composer">
         <label class="sr-only" for="message" data-i18n="message"></label>
         <textarea id="message" rows="2" data-placeholder="messagePlaceholder" aria-describedby="chat-hint"></textarea>
-        <button id="send" type="submit" disabled data-i18n="send"></button>
+        <div class="send-actions">
+          <button id="send" type="submit" disabled data-i18n="send"></button>
+          <label class="record-control">
+            <input id="record" type="checkbox" role="switch" autocomplete="off" disabled>
+            <span data-i18n="record"></span>
+          </label>
+        </div>
       </form>
+      <div id="record-status" role="status" hidden></div>
       <div class="composer-note" data-i18n="draftHint"></div>
       </div>
       <div id="panel-system" class="agent-panel text-panel" role="tabpanel" aria-labelledby="tab-system" tabindex="0" hidden>

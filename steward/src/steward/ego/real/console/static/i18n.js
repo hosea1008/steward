@@ -12,6 +12,8 @@ export const zh = Object.freeze({
   rising: '上升中', descending: '下降中', forward: '向前', backward: '向后', approaching_head: '接近镜头中', away_from_head: '远离镜头中',
   executionUnverified: 'Chunk 执行完成，物料任务效果尚未验证',
   newSession: '新会话',
+  record: '录制', recordHint: '从发送指令到任务结束，保存对话、Thinking、Token 用量和每次 WAM 的三路视频',
+  recording: '正在录制', recorded: '录制已保存', recordingError: '录制异常',
   thinkingLabel: '思考', thinkingLevel: '主 Agent 思考档位，下轮生效，独立视觉分析保持关闭',
   thinkingOff: '关闭', thinkingLow: '低', thinkingHigh: '高', thinkingMax: '最高',
   tokenUsage: '会话 Token', tokenInput: '输入', tokenOutput: '输出', tokenTotal: '合计',

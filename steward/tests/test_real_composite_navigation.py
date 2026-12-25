@@ -10,6 +10,7 @@ from steward.ego.real import composite
 from steward.ego.real.console.config import DEFAULT_CONFIG_DIR, load_configs
 from steward.ego.real.console.skills import SkillCatalog
 from steward.ego.real.console.composite_plans import parse
+from steward.ego.real.drivers.navigation import NavigationError
 from steward.ego.real.motion import Motion
 from steward.net import HttpError
 
@@ -28,7 +29,7 @@ def wait_cancel(cancelled):
 @pytest.fixture
 def rig():
     cfg = load_configs(DEFAULT_CONFIG_DIR)['agilex-cobot-magic']
-    r = SimpleNamespace(mode='ok', events=[], goals=[], stops=[], map=cfg['navigation']['map'],
+    r = SimpleNamespace(drivers=[], closed=[], mode='ok', events=[], goals=[], stops=[], map=cfg['navigation']['map'],
                         overlap=threading.Barrier(2, timeout=3), moving=threading.Event(),
                         lifted=threading.Event(), gone=threading.Event())
 
@@ -47,6 +48,7 @@ def rig():
                         navigation_status=dict(map_name=r.map, status=1 if r.mode == 'busy_after' and not first else 0))
 
         def navigate(self, args):
+            r.drivers.append(self)
             r.events.append('nav')
             r.goals.append(args)
             if len(r.goals) == 1:
@@ -66,11 +68,14 @@ def rig():
             return dict(controller_acknowledged=True, physical_stop_confirmed=False)
 
         def close(self):
-            pass
+            r.closed.append(self)
 
     class Shift(Nav):
-        def navigate(self, args):
+        def shift(self, args, next_goal=None):
+            r.prepared = next_goal
             result = super().navigate(args)
+            if r.mode == 'pose_error':
+                raise NavigationError('横移位置差超限', dict(pose_check=r.pose_check))
             result.pop('navigation_status')
             result['stop'] = dict(physical_stop_confirmed=r.mode != 'coasting')
             return result
@@ -196,8 +201,12 @@ def test_lateral_corner_only_with_matching_heading(rig, heading, shift):
     assert [s['tool'] for s in result['steps']][-2:] == [
         'lateral_shift' if shift else 'navigate_to_pose', 'navigate_to_pose']
     corner, final = rig.goals
+    assert rig.drivers[0] is rig.drivers[1] and rig.closed.count(rig.drivers[0]) == 1
+    assert getattr(rig, 'prepared', None) == (final if shift else None)
     assert (corner['x'], corner['y'], corner['heading_deg']) == (-.8, 1.5, 90)
-    assert (corner['linear_speed_m_s'], corner['angular_speed_rad_s']) == ((.2, 0) if shift else (.5, .8))
+    assert (corner['linear_speed_m_s'], corner['angular_speed_rad_s']) == ((.3, 0) if shift else (.5, .8))
+    assert corner['position_tolerance_m'] == (.10 if shift else .05)
+    assert final['position_tolerance_m'] == .05
     assert final['heading_deg'] == heading and final['linear_speed_m_s'] == .5
 
 
@@ -207,6 +216,25 @@ def test_shift_failure_blocks_next_leg(rig, mode):
     result = rig.motion.execute(composite.TOOL, dict(GOAL, heading_deg=90))
     assert rig.motion.fault == result and result['state'] == 'failed'
     assert len(rig.goals) == 1 and result['steps'][-1]['tool'] == 'lateral_shift'
+    assert rig.closed.count(rig.drivers[0]) == 1
+
+
+def test_pose_disagreement_is_logged_after_stop_and_retained_in_failed_step(rig):
+    rig.mode = 'pose_error'
+    rig.pose_check = dict(odom=dict(x=.101), map_pose=dict(x=0), distance_m=.101, distance_limit_m=.10)
+    logs = []
+
+    def emit(level, source, message, detail=None):
+        if (level, source) == ('ERROR', 'navigation'):
+            logs.append((message, detail, 'nav' in rig.stops))
+
+    rig.motion.emit = emit
+    result = rig.motion.execute(composite.TOOL, dict(GOAL, heading_deg=90))
+    assert result['state'] == 'failed' and len(rig.goals) == 1
+    assert result['steps'][-1]['result']['feedback']['pose_check'] == rig.pose_check
+    (message, detail, stopped), = logs
+    assert stopped and detail == rig.pose_check
+    assert '横移位置差超限' in message and '里程计' in message and '地图定位' in message
 
 
 def test_cross_body_second_leg_and_no_public_shift_tool(rig):
@@ -214,5 +242,6 @@ def test_cross_body_second_leg_and_no_public_shift_tool(rig):
     steps = list(composite._waypoints(dict(x=5, y=2, heading_deg=179), goal, True))
     assert [tool for tool, _ in steps] == ['navigate_to_pose', 'lateral_shift']
     assert steps[0][1]['heading_deg'] == -179 and steps[1][1]['axis'] == 'y'
+    assert steps[1][1]['position_tolerance_m'] == .05
     with pytest.raises(HttpError):
         rig.motion.execute('lateral_shift', steps[1][1])

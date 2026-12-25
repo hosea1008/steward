@@ -1,7 +1,7 @@
 """NAVIS HTTP/rosbridge transport extracted from the validated navigation client.
 
-Only a single map pose is dispatched. No routes, object locations, jog commands,
-automatic retries or recovery movements are inferred here.
+A route can reuse its transport. Each point still needs independent admission,
+dispatch and terminal feedback. No automatic retries or recovery movements.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ MAX_LINEAR_SPEED_M_S = 0.5
 MAX_ANGULAR_SPEED_RAD_S = 0.8
 POSE_TOPIC = '/agx_smach_state'
 STATUS_TOPIC = '/run_management/global_status'
+MAP_TOPIC = '/slam_status'
 
 
 class NavigationError(RuntimeError):
@@ -45,21 +46,28 @@ class Navigation:
         self.subscriptions = set()
         self.feedback = {}
         self.feedback_received_at = {}
+        self.timings_ms = {}
+        self.dispatch_started_at = None
 
     def _http(self, method, path, body=None):
+        self._ping()
+        return self._request_http(method, path, body)
+
+    def _request_http(self, method, path, body=None):
+        """HTTP only. A task-save worker must never read or write the control socket."""
         headers = {'Content-Type': 'application/json'}
         if self.token:
             headers['Authorization'] = self.token
         request = Request(self.config['http_url'].rstrip('/') + path, method=method,
                           data=None if body is None else json.dumps(body).encode(), headers=headers)
-        self._ping()
         with build_opener(ProxyHandler({})).open(request, timeout=2) as response:
             result = json.load(response)
         if not isinstance(result, dict) or result.get('code') != 0:
             # Never retain login response data, authorization headers or request bodies.
             detail = {key: result.get(key) for key in ('code', 'success', 'msg')} if isinstance(result, dict) else {}
-            self.feedback['http_error'] = {'path': path.split('?')[0], **detail}
-            self._fail(f'NAVIS {path.split("?")[0]} 拒绝请求: {detail.get("code")} {detail.get("msg", "响应格式无效")}')
+            endpoint = path.split('?')[0]
+            raise NavigationError(f'NAVIS {endpoint} 拒绝请求: {detail.get("code")} {detail.get("msg", "响应格式无效")}',
+                                  {'task': self.task, 'http_error': {'path': endpoint, **detail}})
         return result
 
     def _send(self, message):
@@ -82,12 +90,16 @@ class Navigation:
                 message = json.loads(self.ws.recv())
             except WebSocketTimeoutException:
                 continue
-            if message.get('op') == 'publish' and message.get('topic') in (POSE_TOPIC, STATUS_TOPIC):
-                self.feedback[message['topic']] = message.get('msg', {})
-                self.feedback_received_at[message['topic']] = time.time()
+            if message.get('op') == 'publish':
+                self._observe(message['topic'], message.get('msg', {}))
             if predicate(message):
                 return message
         raise TimeoutError('导航反馈超时')
+
+    def _observe(self, topic, data):
+        if topic in (POSE_TOPIC, STATUS_TOPIC, MAP_TOPIC):
+            self.feedback[topic] = data
+            self.feedback_received_at[topic] = time.time()
 
     def _topic(self, topic, timeout=5, *, stopping=False):
         self._subscribe(topic)
@@ -170,24 +182,39 @@ class Navigation:
 
     def navigate(self, args):
         """Dispatch validated, fully resolved arguments once; verify terminal state and measured pose."""
-        self.connect()
-        state = self._topic(POSE_TOPIC)
-        status = self._topic(STATUS_TOPIC)
+        if self.ws is None:
+            self.connect()
+        self._topic(POSE_TOPIC)
+        # On a reused connection global_status is already subscribed and event-driven.
+        if STATUS_TOPIC not in self.subscriptions:
+            self._topic(STATUS_TOPIC)
+        nav = self._topic(MAP_TOPIC).get('nav', {})
+        state, status = self.feedback[POSE_TOPIC], self.feedback[STATUS_TOPIC]
+        self._check_idle(args, state, status, nav)
+        self._configure(args)
+        body = self._point_task(args)
+        self.task = body['taskName']
+        self._http('POST', '/set_task', body)
+        return self._run_point(args, self._task_name(state))
+
+    def _check_idle(self, args, state, status, nav):
         if (status.get('status') not in (0, 2, 3) or state.get('smachStatus') not in (0, 2, 3)
                 or state.get('locationLost') is not False):
             self._fail('导航未空闲或定位未确认；请先检查现场状态')
-        previous_task = self._task_name(state)
-        nav = self._topic('/slam_status').get('nav', {})
         if nav.get('state') is not True or nav.get('name') != args['map_name']:
             raise RuntimeError('导航地图未就绪或不匹配；请在导航系统加载所选地图')
+
+    def _configure(self, args):
         self._service('/run_management/set_navi_params', {'data': [
             {'name': 'navis_ctrl_max_vel_x', 'data': str(args['linear_speed_m_s'])},
             {'name': 'navis_ctrl_max_vel_theta', 'data': str(args['angular_speed_rad_s'])},
         ], 'params_type': 0}, 'result')
         self._service('/run_management/switch_obstacle_avoid_model', {'data': True}, 'success')
+
+    @staticmethod
+    def _point_task(args):
         task = '_steward_' + uuid.uuid4().hex
-        self.task = task
-        self._http('POST', '/set_task', {
+        return {
             'mapName': args['map_name'], 'taskName': task, 'editedName': task, 'mode': 'point',
             'speed': args['linear_speed_m_s'], 'rotateSpeed': args['angular_speed_rad_s'], 'evadible': 1,
             'remark': '', 'personName': '', 'points': [{
@@ -195,12 +222,17 @@ class Navigation:
                 'position': {'x': args['x'], 'y': args['y'], 'theta': args['heading_deg']},
                 'cpx': 0, 'cpy': 0, 'pointType': 'navigation', 'pointName': '', 'actions': [],
             }],
-        })
+        }
+
+    def _run_point(self, args, previous_task):
+        task = self.task
         if self.cancelled():
             raise InterruptedError('导航已取消，未发起运动')
         # A lost HTTP reply can still mean the robot accepted the goal.
         self.dispatched = True
+        self.dispatch_started_at = time.monotonic()
         self._http('POST', '/run_list_task', {'mapName': args['map_name'], 'taskName': task, 'loopTime': 1})
+        self.timings_ms['run_list_task'] = round((time.monotonic() - self.dispatch_started_at)*1000, 1)
         seen_running = False
         seen_task = False
         status = None

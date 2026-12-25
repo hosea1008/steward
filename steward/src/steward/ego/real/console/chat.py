@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 
 from steward.net import HttpError
 from steward.world.chat import ChatConfig, HarnessChat, _Agent, load_env_file
@@ -12,6 +13,7 @@ from ..arm_pose import PoseStream
 from ..motion import Motion
 from ..token_usage import TokenUsage
 from .skills import SkillCatalog
+from .recording import Recorder
 from .thinking import SessionThinking
 
 ROOT = Path(__file__).resolve().parents[5]
@@ -77,6 +79,7 @@ class RealChat(HarnessChat):
         super().__init__(None, lambda: '')
         self.skills = SkillCatalog()
         self.thinking = SessionThinking(home)
+        self.recorder = Recorder(home, config, self.thinking, self.skills, motion)
         self.thinking_level = 'low'
         self.skill_updates = {}
         self.config = ChatConfig(dsh=ROOT/'dsh/node_modules/.bin/dsh', cwd=home/'workspace',
@@ -122,6 +125,7 @@ class RealChat(HarnessChat):
     def close(self):
         """Stop owned model turns before removing their skill instruction snapshot."""
         self.stop()
+        self.recorder.done.wait()
         self.skills.close()
 
     def context(self):
@@ -137,6 +141,16 @@ class RealChat(HarnessChat):
             call_ids = {e.call_id: e.id for e in self._entries if e.call_id}
         self.thinking.attach(snapshot, call_ids)
 
+    def _add(self, agent, role, text, **extra):
+        """Retain this turn's entries even when they leave the 400-message web window."""
+        entry = super()._add(agent, role, text, **extra)
+        if role == 'user':
+            self.recorder.title = self.recorder.title or text
+            self.recorder.number += 1
+        if self.recorder.turn:
+            self.recorder.turn.entries.append(entry)
+        return entry
+
     def _ingest(self, agent, line, last_text):
         """Keep full tool output for expandable console details; session logging is unchanged."""
         last_text = super()._ingest(agent, line, last_text)
@@ -150,6 +164,8 @@ class RealChat(HarnessChat):
                     if entry.role == 'tool' and entry.call_id == event.get('callId'):
                         result = event.get('result', '')
                         entry.text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+                        if self.recorder.turn:
+                            self.recorder.turn.results[entry.id] = time.time()
                         break
         return last_text
 
@@ -161,8 +177,9 @@ class RealChat(HarnessChat):
         """
         with self._lock:
             agent = self.agents['robot']
-            if agent.busy:
+            if agent.busy or not self.recorder.done.is_set():
                 raise HttpError(409, '任务执行期间不能新建会话，请等待结束或先停止任务')
+            self.recorder.reset()
             agent.session_id = None
             self._entries.clear()
             self._clear_wait(agent)
@@ -222,7 +239,12 @@ class RealChat(HarnessChat):
         if self.skill_updates:
             payload += ('\n\n操作员已保存以下 skill 更新（版本摘要）；使用这些技能前请重新调用 skill 加载当前正文，'
                         '不要沿用旧对话中的正文：\n' + json.dumps(self.skill_updates, ensure_ascii=False))
-        super()._run(agent, payload, first)
+        recording = self.recorder.turn
+        try:
+            super()._run(agent, payload, first)
+        finally:
+            if recording:
+                self.recorder.finish(agent.session_id)
 
 
 class ConsoleAgent:
@@ -245,7 +267,10 @@ class ConsoleAgent:
         """Return transcript and execution state without leaking the runtime token."""
         chat = self.chat.state()
         agent = chat['agents']['robot']
+        recorder = self.chat.recorder
+        agent['busy'] |= not recorder.done.is_set()
         return {**agent, 'connected': agent['available'], 'messages': chat['messages'], 'motion': self.motion.state(),
+                'recording': recorder.status,
                 'thinking_level': self.chat.thinking_level,
                 'token_usage': {'main': None if agent['sessionId'] else TokenUsage().snapshot(),
                                 'monitor': self.motion.monitor_tokens.snapshot()},
@@ -256,12 +281,28 @@ class ConsoleAgent:
         """Persist the next turn's context for this robot configuration."""
         return self.chat.set_context(text, previous)
 
-    def send(self, text):
+    def send(self, text, *, record=False):
         """Submit one operator turn through the shipped DSH profile launcher."""
-        if self.chat.agents['robot'].busy:
+        agent = self.chat.agents['robot']
+        recorder = self.chat.recorder
+        if agent.busy or not recorder.done.is_set():
             raise HttpError(409, '上一个任务仍在执行')
-        self.motion.prepare_turn()
-        return self.chat.send('robot', text)
+        if record:
+            if not text.strip():
+                raise HttpError(400, '请输入任务')
+            reason = self.chat.unavailable_reason('robot')
+            if reason:
+                raise HttpError(503, reason)
+            recorder.start(text.strip(), agent.session_id)
+        else:
+            recorder.status = {}
+        try:
+            self.motion.prepare_turn()
+            return self.chat.send('robot', text)
+        except Exception:
+            if record:
+                recorder.abort()
+            raise
 
     def new_session(self):
         """Reset only conversation state, retaining task context and robot connections."""
@@ -272,6 +313,9 @@ class ConsoleAgent:
 
     def stop(self, *, operator=False):
         """Only the operator button selects the tool-specific interruption path."""
+        turn = self.motion.wam_recorder
+        if turn:
+            turn.stopped = True
         try:
             result = self.motion.stop(operator=operator)
         finally:

@@ -13,9 +13,9 @@ description: VeOmni 工厂采集与本体采集框放料。右臂提大塑料袋
 
 | 右臂任务 | prompt | max_chunks |
 | --- | --- | --- |
-| 提大塑料袋边缘 | use the right arm to pick up the edge of the large plastic bag from the box | 32 |
-| 提小塑料袋边缘 | use the right arm to pick up the edge of the small plastic bag from the box | 32 |
-| 取胶带 | use the right arm to pick up the tape from the box | 32 |
+| 抓取大件物料 | use the right arm to pick up the edge of the large plastic bag from the box in the top center | 64 |
+| 抓取小件物料 | use the right arm to pick up the edge of the small plastic bag from the box in the bottom center | 64 |
+| 抓取特殊物料（胶带） | use the right arm to pick up the tape pack from the box in the bottom center | 64 |
 
 只有表中三项抓取预设。未指明袋子大小时结合当前任务上下文和最新画面识别，仍无法唯一确定则报告阻塞，不猜测、不追问。没有归还预设。入框使用已录姿态和夹爪工具，不编造 WAM 放料 prompt。
 

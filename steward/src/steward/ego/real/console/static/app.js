@@ -296,6 +296,7 @@ function render(s) {
   const config = s.config || selected();
   if (generation !== s.generation) stopNotice = '';
   if (s.generation !== generation) {
+    $('record').checked = false;
     generation = s.generation; contextBase = null; contextDirty = false; $('context-error').hidden = true;
     resetCameras(config); chatLog.replaceChildren(); followMessages = true;
   }
@@ -583,6 +584,18 @@ function renderChat(agent) {
   renderChatHint(agent);
   const active = agent.motion?.active?.tool;
   $('send').disabled = busy || stopping || Boolean(taskOwner) || state.enabling_arms || !agent.connected || agent.busy;
+  $('record').disabled = $('send').disabled;
+  const recording = agent.recording;
+  const status = $('record-status');
+  status.hidden = !recording?.file && !recording?.error;
+  if (!status.hidden) {
+    status.dataset.active = String(recording.active);
+    status.dataset.error = String(Boolean(recording.error));
+    const label = t(recording.error ? 'recordingError' : recording.active ? 'recording' : 'recorded');
+    const folder = recording.file?.split('/').slice(-2).join('/');
+    status.textContent = label + ' · ' + (recording.error || folder);
+    status.title = recording.file || recording.error;
+  }
   $('stop-agent').disabled = stopping || state.enabling_arms || (!agent.busy && !active && (!taskOwner || busy));
   $('stop-agent').textContent = t(stopping ? 'stoppingAgent' : 'stopAgent');
   $('new-session').disabled = busy || stopping || state.enabling_arms || !agent.connected || agent.busy;
@@ -700,16 +713,17 @@ $('enable-arms').onclick = async () => {
 $('robot').onchange = () => { drawConfiguration(selected()); resetCameras(selected()); };
 $('filter').oninput = renderLogs; $('level').onchange = renderLogs;
 $('follow').onclick = () => { $('follow').setAttribute('aria-pressed', $('follow').getAttribute('aria-pressed') !== 'true'); renderLogs(); };
+$('record').parentElement.title = t('recordHint');
 $('composer').onsubmit = async e => {
   e.preventDefault();
   const text = $('message').value.trim();
   if (!text || busy || stopping || taskOwner || !state?.agent.connected || state.enabling_arms || state.agent.busy) return;
   stopNotice = '';
-  busy = true; $('send').disabled = true;
+  busy = true; $('send').disabled = $('record').disabled = true;
   const owner = Array.from(crypto.getRandomValues(new Uint8Array(16)), v => v.toString(16).padStart(2, '0')).join('');
   taskOwner = state.agent.motion?.monitoring === undefined ? null : owner;
   try {
-    await api('/api/chat', {text, generation, owner});
+    await api('/api/chat', {text, generation, owner, record: $('record').checked});
     if (!stopping) $('stop-agent').disabled = false;
     $('message').value = ''; error('');
   }

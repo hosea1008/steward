@@ -593,9 +593,28 @@ pre {
   background:var(--inset);
   padding:9px;
 }
-.composer button {
-  align-self:stretch;
+.send-actions { display:flex; flex-direction:column; gap:4px; min-width:62px; }
+.send-actions button { flex:1; padding:3px 10px; }
+.record-control {
+  display:flex; gap:5px; align-items:center; justify-content:center;
+  font-size:11px; color:var(--muted); cursor:pointer;
 }
+.record-control input {
+  appearance:none; width:25px; height:14px; border-radius:9px; padding:2px; margin:0;
+  background:var(--line); border:none; cursor:pointer;
+}
+.record-control input::before {
+  content:""; display:block; width:10px; height:10px; border-radius:50%; background:#fff;
+}
+.record-control input:checked { background:#d84b53; }
+.record-control input:checked::before { transform:translateX(11px); }
+.record-control input:checked + span, #record-status[data-active="true"] { color:var(--bad); }
+.record-control input:disabled { cursor:not-allowed; }
+#record-status {
+  margin-top:3px; font-size:11px; color:var(--good);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+#record-status[data-error="true"] { color:var(--bad); white-space:normal; overflow-wrap:anywhere; }
 .composer-note, .chat-entry.user, .chat-entry.assistant {
   font-size:11px;
 }
