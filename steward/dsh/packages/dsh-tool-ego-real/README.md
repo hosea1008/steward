@@ -61,6 +61,8 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 真机控制台通过 provider 配置 `monitoring: true` 开启可选的 `ctx.ego.monitoring`。新增操作先在 `@steward/dsh-ego` 的 `MonitorRequests` 声明参数，再在 [motion.ts](src/motion.ts) 的 `registerMonitoring` 注册工具。provider 将操作名、参数和取消信号转交给私有 `/monitor`。Python [monitoring.py](../../../src/steward/ego/real/monitoring.py) 管理任务内的事件、策略和观察线程，`TOOLS` 列表供页面展示。模型工具、运行时校验、页面文案、模拟设备测试和会话快照需同步更新。
 
+`observe_robot` 和 `analyze_scene` 共用相机选择和回看参数。传 `lookback_s` 指定距当前的秒数，或传本轮的 `event_id` 与可选的 `offset_s`。两者都不传时读取最新画面。各路实际缓存范围由 `monitor_capabilities.lookback_ranges` 提供。历史画面只反映采样时的情况。
+
 `observe_robot` 和 `monitor_wait` 共用 `ctx.ego.monitoring` 的姿态选项。传 `include_arm_state: true` 获取只读关节反馈与空间描述，传 `include_arm_render: true` 附上同一采样的四视图骨架。请求姿态时仅在显式指定 `cameras` 后附上实拍画面。DSH attachments 保存最多三张相机图和一张骨架图，模型收到图像和对应元数据。仅请求状态无需图像输入能力。字段、坐标及限制见[实时双臂姿态](../../../src/steward/ego/real/console/README.md#实时双臂姿态)。
 
 主 Agent 在同一回合中消费事件。操作 ID 仅对当前回合的当前操作有效。`wam_start` 复用同步工具的参数、驱动校验和运动互斥锁。启动请求返回之后，异步操作由当前回合持有。停止策略和视觉后端配置见[真机控制台](../../../src/steward/ego/real/console/README.md#任务监控)。

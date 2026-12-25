@@ -105,7 +105,7 @@ export interface LoadArmsPositionRequest {
   follow_gripper?: boolean
 }
 
-interface CameraSelection { cameras?: string, event_id?: number, offset_s?: number }
+interface CameraSelection { cameras?: string, event_id?: number, offset_s?: number, lookback_s?: number }
 interface ArmSelection { include_arm_state?: boolean, include_arm_render?: boolean }
 
 /** Read-only observation and task-scoped WAM requests supported by the real console. */

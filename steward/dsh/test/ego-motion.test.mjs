@@ -138,7 +138,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       calls[21] = { name: 'observe_robot', arguments: {include_arm_state: true} }
       calls[22] = { name: 'wam_finish', arguments: {operation_id: '0123456789abcdef0123'} }
       calls[23] = { name: 'wam_status', arguments: {operation_id: '0123456789abcdef0123'} }
-      calls[24] = { name: 'observe_robot', arguments: {cameras: 'head,left_wrist,right_wrist', include_arm_render: true} }
+      calls[24] = { name: 'observe_robot', arguments: {cameras: 'head,left_wrist,right_wrist', lookback_s: 2, include_arm_render: true} }
       calls[25] = { name: 'get_lift_state', arguments: {} }
       calls[26] = { name: 'skill', arguments: {name: 'composite-skills'} }
       calls[27] = { name: 'run_composite_skill', arguments: {name: 'fixture_open'} }

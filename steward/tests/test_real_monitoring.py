@@ -40,6 +40,105 @@ def task_fixture():
         assert not any(w.is_alive() for w in task.workers)
 
 
+@pytest.fixture
+def camera_clock(monkeypatch):
+    from types import SimpleNamespace
+    from steward.ego.real import monitoring
+
+    clock = SimpleNamespace(now=1000.)
+    clock.monotonic = lambda: clock.now
+    clock.time = lambda: clock.now + 5000
+    monkeypatch.setattr(observation, 'time', clock)
+    monkeypatch.setattr(monitoring, 'time', clock)
+    return clock
+
+
+def test_camera_history_survives_chunk_events_and_replays_both_tools_without_recording(camera_clock, monkeypatch):
+    import base64
+
+    monkeypatch.setattr(observation, 'providers', lambda: ['deepseek'])
+    analyzed = []
+
+    def analyze(provider, goal, frames, *unused):
+        analyzed.extend(frames)
+        return dict(status='normal')
+
+    monkeypatch.setattr(observation, 'analyze', analyze)
+    with task_fixture() as task:
+        cameras = list(task.frames.history)
+        for i in range(1301):
+            camera_clock.now = 1000 + i/10
+            for cam in cameras:
+                task.frames.received(cam, f'{cam}-{i}'.encode())
+            if i == 1110:
+                task._publish('wam_ended', 'DECISION_REQUIRED')
+                event_id = task.seq
+            elif i > 1110:
+                task._publish('fixture', 'PROGRESS')
+        task.frames.update_health(dict.fromkeys(cameras, True))
+        assert event_id not in [e['id'] for e in task.events]
+        assert all(len(history) == 1201 for history in task.frames.history.values())
+        caps = task.query('monitor_capabilities', {}, lambda: False)
+        assert caps['camera_history_s'] == 120
+        assert caps['lookback_ranges'] == {cam: dict(oldest_s=120, newest_s=0) for cam in cameras}
+
+        def observe(**args):
+            return task.query('observe_robot', dict(cameras=','.join(cameras), **args), lambda: False)['frames']
+
+        for offset in (-10, -5, -3, 0, 5):
+            by_event = observe(event_id=event_id, offset_s=offset)
+            assert by_event == observe(lookback_s=19-offset)
+            assert [base64.b64decode(f['jpeg']) for f in by_event] == [
+                f'{cam}-{1110+offset*10}'.encode() for cam in cameras]
+        assert observe(lookback_s=120)[0]['age_s'] == 120
+        assert observe(lookback_s=0) == observe()
+        for target in (dict(event_id=event_id, offset_s=-10), dict(lookback_s=29)):
+            result = task.query('analyze_scene', dict(provider='deepseek', goal='fixture', **target), lambda: False)
+            assert result['frames'][0]['age_s'] == 29
+        assert [base64.b64decode(f['jpeg']) for f in analyzed] == [b'head-1010']*2
+
+
+def test_history_reports_bounds_gaps_expiry_and_invalid_requests(camera_clock):
+    with task_fixture() as task:
+        def observe(**args):
+            return task.query('observe_robot', args, lambda: False)
+        task._publish('fixture', 'PROGRESS')
+        event_id = task.seq
+        assert task.frames.ranges()['head'] is None
+        with pytest.raises(HttpError, match='暂无可回看'):
+            observe(lookback_s=1)
+        task.frames.received('head', b'first')
+        camera_clock.now += 3
+        task.frames.received('head', b'next')
+        task.frames.update_health({'head': True})
+        for args in (dict(lookback_s=-1), dict(lookback_s=121), dict(lookback_s=True),
+                     dict(lookback_s=0, event_id=event_id), dict(lookback_s=1, offset_s=-1),
+                     dict(event_id=event_id, offset_s=-121), dict(event_id=event_id, offset_s=6),
+                     dict(offset_s=-1)):
+            with pytest.raises(HttpError) as error:
+                observe(**args)
+            assert error.value.status == 400
+        with pytest.raises(HttpError, match='尚未到达'):
+            observe(event_id=event_id, offset_s=4)
+        with pytest.raises(HttpError, match='超出缓存.*0.00–3.00 秒前'):
+            observe(lookback_s=29)
+        with pytest.raises(HttpError, match='超出缓存.*0.00–3.00 秒前.*双臂姿态采集未启用'):
+            observe(lookback_s=29, cameras='head', include_arm_state=True)
+        with pytest.raises(HttpError, match='目标时刻缺帧'):
+            observe(lookback_s=1.5)
+        camera_clock.now += 118
+        task.frames.received('head', b'now')
+        task.frames.update_health({'head': True})
+        assert len(task.frames.history['head']) == 2
+        with pytest.raises(HttpError, match='超出缓存.*118.00 秒前'):
+            observe(event_id=event_id)
+        camera_clock.now += 121
+        task._publish('fixture', 'PROGRESS')
+        assert task.frames.ranges()['head'] is None
+        with pytest.raises(HttpError, match='事件已过期.*lookback_s'):
+            observe(event_id=event_id)
+
+
 def test_event_wait_deduplicates_gripper_travel_and_reads_historical_images(monkeypatch):
     with task_fixture() as task:
         monkeypatch.setattr(task, '_grippers', lambda *unused: None)

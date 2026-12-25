@@ -192,9 +192,10 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 ### 工具和观测
 
-- `monitor_capabilities` 返回相机和已配置的视觉后端。`monitor_manage` 的 `start`、`update`、`stop` 分别启动、更新和关闭观察。停止观察不会停止执行中的 WAM。
+- `monitor_capabilities` 返回相机、已配置的视觉后端、缓存上限 `camera_history_s` 和各路实际缓存范围 `lookback_ranges`。`newest_s` 和 `oldest_s` 分别表示最新帧与最早帧距今的秒数，空缓存为 `null`。范围内仍可能缺帧。`monitor_manage` 的 `start`、`update`、`stop` 分别启动、更新和关闭观察。停止观察不会停止执行中的 WAM。
 - `monitor_status` 返回近期事件、策略、观察错误、夹爪和操作进度。`monitor_wait` 等待事件、结束或超时，等待期间无需轮询模型。传入 `cameras` 可在返回事件时一并查看画面。相机不可用时仍返回事件和 `observation_error`。
-- `observe_robot` 查看最新画面或按 `event_id` 和 `offset_s` 回看。相机 ID 用逗号分隔，例如 `head,right_wrist`。每路最多保留 80 张 JPEG，时间依据主机接收时刻。选择离目标时间 0.5 秒以内的帧，各路接收时间差最多 0.35 秒。相机离线、画面过期、重复帧持续超过配置时限或时间差过大会拒绝观测。快照接口没有曝光时间，无法证明传感器同步。
+- `observe_robot` 和 `analyze_scene` 默认读取最新画面。相机 ID 用逗号分隔，例如 `head,right_wrist`。传 `lookback_s=29` 回看 29 秒前的画面，或传本轮的 `event_id` 和 `offset_s=-10` 回看事件前 10 秒。两种方式互斥。`lookback_s` 允许 0–120 秒，`offset_s` 允许 −120 至 +5 秒，默认 0。目标时刻须已到达并在最近 120 秒内。
+- 每路相机从连接后开始在内存中缓存最近 120 秒的 JPEG，独立于录制开关。断开或重启后重新积累。按主机接收时刻选择离目标时间 0.5 秒以内的帧，各路接收时间差最多 0.35 秒。超出缓存或缺帧会返回该路的缓存范围。相机离线、画面过期、重复帧持续超过配置时限或时间差过大会拒绝观测。快照接口没有曝光时间，无法证明传感器同步。
 - `analyze_scene` 向指定的视觉后端请求一次独立观察。可用 `STEWARD_LOCAL_VLM_BASE_URL` 和 `STEWARD_LOCAL_VLM_MODEL` 注册兼容 OpenAI Chat Completions 的本地视觉服务，密钥可放入 `STEWARD_LOCAL_VLM_KEY`。服务需支持 JPEG 数据 URL，并返回含 `status`（normal、attention 或 unknown）和 `evidence` 的 JSON 对象。未配置时不会自动转发到其他服务。
 
 默认 `events` 模式仅检测事件。WAM 只通过双臂 CAN 实测开度变化触发夹爪事件，标注 measured。默认阈值为 3 毫米，同一方向连续变化合并。默认 WAM 执行时每 4 秒触发检查，其他阶段每 15 秒检查，连续 20 秒无新 chunk 或夹爪变化触发提醒。选用 local 或 deepseek 时按间隔进行后台视觉判断，前次请求未结束时跳过新采样。DEBUG 和 PROGRESS 不唤醒模型。ATTENTION 默认唤醒，可用 `wake_attention=false` 关闭。DECISION_REQUIRED 和 CRITICAL 始终唤醒等待。同步导航等工具仍需等调用返回才能处理已收集的事件。
@@ -210,7 +211,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 - `include_arm_state=true` 返回 `arm_state`，包括关节角（度）、开度（毫米）、估算夹持中心（TCP）、指向、相对肩部高度、距镜头距离、两夹持点间距和近期变化。仅请求状态即可用文本判断姿态。
 - `include_arm_render=true` 从同一帧生成一张四视图骨架图，含斜视、俯视和左右臂侧视。需要同时观察现场时显式传入 `cameras`，例如 `{"include_arm_state":true,"include_arm_render":true,"cameras":"head,right_wrist"}`。不带姿态选项时，`observe_robot` 默认看头部，`monitor_wait` 默认不取图。
 
-`monitor_wait` 返回时取最新反馈。要回看事件时刻，用 `observe_robot` 传 `event_id` 和可选的 `offset_s`。当前姿态最长允许 300 ms 延迟，历史采样须在目标前后 150 ms 内。缺少匹配样本时不会用当前值代替。联合观测中的 `camera_skew_ms` 为姿态接收时刻减去各相机接收时刻。出现部分失败时检查 `arm_pose_error` 和 `observation_error`，等待结果仍保留事件及 WAM 终态。
+`monitor_wait` 返回时取最新反馈。姿态只保留最近 200 帧，约 10 秒。联合回看时可能只有历史画面可用。当前姿态最长允许 300 ms 延迟，历史采样须在目标前后 150 ms 内。缺少匹配样本时不会用当前值代替。联合观测中的 `camera_skew_ms` 为姿态接收时刻减去各相机接收时刻。出现部分失败时检查 `arm_pose_error` 和 `observation_error`，等待结果仍保留事件及 WAM 终态。
 
 [设备配置](configs/agilex-cobot-magic.json)使用随升降平台移动的坐标系，原点在两底座轴心连线的中点，安装面高度为零，XYZ 依次向前、向左、向上。底座间距 612 mm，左右夹持中心沿法兰局部 Z 轴前移 145 mm。头部位置取 [17.94, 0, 615] mm，水平位置沿用[原厂安装点](https://raw.githubusercontent.com/agilexrobotics/mobile_aloha_sim/split_aloha/split_aloha_mid_360/urdf/split_aloha_mid_360.xacro)相对[双臂底座](https://raw.githubusercontent.com/agilexrobotics/mobile_aloha_sim/split_aloha/split_aloha_mid_360/urdf/split_aloha_mid_360_with_piper.xacro)的标称偏移。改装后的光轴从竖直向下往前偏约 40°，`head_angles_deg` 按左偏角和相对水平的下俯角填写 [0, 50]。视野采用现场 640×480 RGB 内参，假定无横滚，忽略畸变和遮挡。图中视锥画到 700 mm 深处，`tcp_in_head_frustum` 只判断夹持中心是否投影在画幅内，不限制远端深度。
 

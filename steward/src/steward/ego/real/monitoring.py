@@ -17,6 +17,8 @@ from .drivers.arm_position import frame_stream, read_frames
 TOOLS = ('monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait',
          'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish')
 POSE_FLAGS = ('include_arm_state', 'include_arm_render')
+VIEW_FIELDS = ('cameras', 'event_id', 'offset_s', 'lookback_s')
+MAX_EVENT_DELAY_S = 5
 LEVELS = ('DEBUG', 'PROGRESS', 'ATTENTION', 'DECISION_REQUIRED', 'CRITICAL')
 
 
@@ -75,9 +77,14 @@ class Task:
             event = dict(id=self.seq, task_id=self.id, time=time.time(), kind=kind, level=level, **detail)
             if self.operation and (self._active() or kind == 'wam_ended'):
                 event.update(operation_id=self.operation['operation_id'], chunk=self.operation['completed_chunks'])
-            if len(self.events) == self.events.maxlen:
-                self.times.pop(self.events[0]['id'], None)
-            self.times[self.seq] = time.monotonic()
+            # A burst of chunk events must not invalidate IDs while their frames are buffered.
+            now = time.monotonic()
+            while self.times:
+                oldest = next(iter(self.times))
+                if now - self.times[oldest] <= observation.HISTORY_S + MAX_EVENT_DELAY_S:
+                    break
+                del self.times[oldest]
+            self.times[self.seq] = now
             self.events.append(event)
             if LEVELS.index(level) >= (2 if self.wake_attention else 3):
                 self.pending[(kind, detail.get('side'))] = event
@@ -331,14 +338,19 @@ class Task:
         with self.cv:
             self._check()
             at = None
+            if 'lookback_s' in args:
+                if 'event_id' in args or 'offset_s' in args:
+                    raise HttpError(400, 'lookback_s 不能与 event_id 或 offset_s 同时使用')
+                return time.monotonic() - number(args['lookback_s'], 0, observation.HISTORY_S)
             if 'event_id' in args:
                 if type(args['event_id']) is not int or args['event_id'] not in self.times:
-                    raise HttpError(409, '事件已过期')
-                at = self.times[args['event_id']] + number(args.get('offset_s', 0), -5, 5)
+                    raise HttpError(409, '事件已过期或不属于本轮。请用 monitor_capabilities 查看缓存范围，改用 lookback_s')
+                offset = number(args.get('offset_s', 0), -observation.HISTORY_S, MAX_EVENT_DELAY_S)
+                at = self.times[args['event_id']] + offset
                 if at > time.monotonic():
                     raise HttpError(409, '目标时刻尚未到达')
             elif 'offset_s' in args:
-                raise HttpError(400, 'offset_s 需要 event_id')
+                raise HttpError(400, 'offset_s 需要 event_id。相对当前回看请用 lookback_s')
         return at
 
     def _images(self, args):
@@ -384,6 +396,8 @@ class Task:
             except HttpError as exc:
                 result['arm_pose_error'] = str(exc)
                 if not waiting and not images and 'arm_state' not in result:
+                    if 'observation_error' in result:
+                        raise HttpError(exc.status, f"{result['observation_error']}。{exc}") from exc
                     raise
         if images:
             result['frames'] = images
@@ -407,10 +421,10 @@ class Task:
         if tool in ('wam_finish', 'wam_status'):
             return self.wam(args, tool == 'wam_finish')
         if tool == 'observe_robot':
-            fields(args, 'cameras', 'event_id', 'offset_s', *POSE_FLAGS)
+            fields(args, *VIEW_FIELDS, *POSE_FLAGS)
             return self._observe(args, self.status(0))
         if tool == 'analyze_scene':
-            fields(args, 'cameras', 'event_id', 'offset_s', 'goal', 'provider')
+            fields(args, *VIEW_FIELDS, 'goal', 'provider')
             if args.get('provider') not in observation.providers():
                 raise HttpError(400, '请指定已配置的视觉服务')
             return self._analyze(args, lambda: self.cancel.is_set() or gone())
@@ -419,6 +433,7 @@ class Task:
             return self.status()
         if tool == 'monitor_capabilities':
             return dict(cameras=list(self.frames.history), arm_pose=self.poses is not None, time_source='host_receive', providers=observation.providers(),
+                        camera_history_s=observation.HISTORY_S, lookback_ranges=self.frames.ranges(),
                         triggers=['interval', 'gripper', 'no_progress', 'visual', 'wam_ended'],
                         finish='script_stop' if self.config['wam']['adapter'] == 'veomni-script' else 'web_stop',
                         levels=LEVELS)

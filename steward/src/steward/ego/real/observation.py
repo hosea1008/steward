@@ -1,10 +1,11 @@
-"""Bounded console JPEG history and read-only vision requests for a single task."""
+"""Connection-scoped JPEG history and read-only vision requests."""
 from __future__ import annotations
 
 import base64
 from collections import deque
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -14,13 +15,16 @@ from urllib.request import Request, urlopen
 
 from steward.net import HttpError
 
+HISTORY_S = 120
+
 
 class Frames:
     """Use host receive times. Identical JPEGs cannot establish upstream freshness."""
 
     def __init__(self, config):
         self.lock = threading.Lock()
-        self.history = {c['id']: deque(maxlen=80) for c in config.get('cameras', [])}
+        capacity = math.ceil(HISTORY_S * config.get('refresh_fps', 10)) + 1
+        self.history = {c['id']: deque(maxlen=capacity) for c in config.get('cameras', [])}
         self.health = {}
         self.health_at = 0.
         self.stale = config.get('stale_after_s', 5)
@@ -31,6 +35,23 @@ class Frames:
             now = time.monotonic()
             changed = frames[-1][3] if frames and frames[-1][0] == jpeg else now
             frames.append((jpeg, now, time.time(), changed))
+            self._trim(frames, now)
+
+    @staticmethod
+    def _trim(frames, now):
+        while frames and frames[0][1] < now - HISTORY_S:
+            frames.popleft()
+
+    def ranges(self):
+        """Report buffered time bounds in seconds before now. Gaps may exist within a range."""
+        with self.lock:
+            now = time.monotonic()
+            ranges = {}
+            for cam, frames in self.history.items():
+                self._trim(frames, now)
+                ranges[cam] = (dict(newest_s=round(now-frames[-1][1], 3), oldest_s=round(now-frames[0][1], 3))
+                               if frames else None)
+            return ranges
 
     def update_health(self, health):
         with self.lock:
@@ -44,12 +65,21 @@ class Frames:
             selected = {}
             for camera in cameras:
                 frames = self.history.get(camera)
-                if (not frames or not self.health.get(camera) or now - self.health_at > self.stale
+                if frames:
+                    self._trim(frames, now)
+                if not frames:
+                    raise HttpError(503, f'{camera} 暂无可回看画面，缓存上限 {HISTORY_S} 秒')
+                if (not self.health.get(camera) or now - self.health_at > self.stale
                         or now - frames[-1][1] > min(1., self.stale)):
                     raise HttpError(503, f'{camera} 画面离线或过期')
-                frame = min(frames, key=lambda f: abs(f[1] - target))
-                if abs(frame[1] - target) > .5 or frame[1] - frame[3] > self.stale:
-                    raise HttpError(503, f'{camera} 缺少对应时刻的有效画面或疑似冻结')
+                frame = frames[-1] if at is None else min(frames, key=lambda f: abs(f[1] - target))
+                if abs(frame[1] - target) > .5:
+                    oldest, newest = now - frames[0][1], now - frames[-1][1]
+                    reason = '超出缓存' if target < frames[0][1] else '目标时刻缺帧'
+                    raise HttpError(503, f'{camera} {reason}，请求 {now-target:.2f} 秒前，'
+                                         f'缓存范围为 {newest:.2f}–{oldest:.2f} 秒前。请用 lookback_s 选择范围内的时刻')
+                if frame[1] - frame[3] > self.stale:
+                    raise HttpError(503, f'{camera} 目标时刻的画面疑似冻结')
                 selected[camera] = frame
             times = [f[1] for f in selected.values()]
             if max(times) - min(times) > .35:
