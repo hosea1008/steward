@@ -126,6 +126,37 @@ def test_task_can_request_text_render_or_time_matched_views(config):
     task.close()
 
 
+def test_wait_keeps_live_evidence_and_leaves_full_status_and_calibration_available(config):
+    stream = arm_pose.PoseStream(config)
+    task = monitoring.Task(config, observation.Frames(config), stream)
+    try:
+        task.policy = dict(goal='fixture', gripper=True, gripper_delta_mm=3)
+        op = task.start(4)
+        task.gripper('right', 44, 'measured')
+        task.observer_errors['_timer'] = 'fixture'
+        task.ended(dict(state='failed', error='fixture failure'))
+        append(stream, MOVED)
+        result = task.query('monitor_wait', dict(operation_id=op['operation_id'], include_arm_state=True), lambda: False)
+        assert result['monitor_active'] and not {'monitor', 'recent', 'task_id'} & result.keys()
+        assert result['observer_errors'] == {'_timer': 'fixture'}
+        assert result['grippers']['right_measured']['mm'] == 44
+        assert result['operation']['error'] == 'fixture failure'
+        assert result['operation']['operation_id'] == op['operation_id']
+        event = result['events'][0]
+        assert event['kind'] == 'wam_ended' and 'operation_id' not in event
+        assert 'task_id' not in event and event['level'] == 'CRITICAL'
+        pose = result['arm_state']
+        assert not {'head_mm', 'head_view', 'thresholds_mm'} & pose.keys()
+        assert pose['arms']['right']['joints_deg'] == MOVED['right'][0]
+        status = task.query('monitor_status', {}, lambda: False)
+        assert status['monitor']['goal'] == 'fixture'
+        assert status['recent'][-1] == dict(event, task_id=task.id, operation_id=op['operation_id'])
+        full = task.query('observe_robot', dict(include_arm_state=True), lambda: False)
+        assert full['arm_state']['head_mm'] and full['arm_state']['thresholds_mm']
+    finally:
+        task.close()
+
+
 @pytest.mark.parametrize('failure', ['no_feedback', 'render'])
 def test_wait_preserves_terminal_wam_event_when_pose_unavailable(config, monkeypatch, failure):
     stream = arm_pose.PoseStream(config)

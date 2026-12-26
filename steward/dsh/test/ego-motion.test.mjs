@@ -13,6 +13,12 @@ import { launchProfile } from './profile-test.mjs'
 const root = resolve(import.meta.dirname, '../..')
 const toolNames = ['query_locations', 'query_materials', 'arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_lift_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'run_composite_skill', 'skill', 'wam_operate', 'monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait', 'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish'].sort()
 const jpeg = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAgACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ/AAAAAAAB//9k='
+// Two legal JPEG comment segments approximate the deployed camera size without storing photos.
+function cameraFrame(batch) {
+  const source = Buffer.from(jpeg, 'base64')
+  const comment = Buffer.concat([Buffer.from([0xff, 0xfe, 0xea, 0x62]), Buffer.alloc(60000, batch)])
+  return Buffer.concat([source.subarray(0, 2), comment, comment, source.subarray(2)]).toString('base64')
+}
 const gripperResult = {state: 'succeeded', side: 'right', action: 'open', gripper_targets_um: {right: 100000},
   commanded_sides: ['right'], arrival_checked: false, physical_result: 'unverified'}
 const poseList = {state: 'succeeded', count: 1, skipped: 0, positions: [
@@ -35,6 +41,7 @@ test('console native calls carry tool descriptions and the saved context on ever
   await mkdir(cwd)
   const requests = [], modelRequests = []
   let failure
+  let waits = 0
   const runtime = createServer(async (req, res) => {
     try {
       let raw = ''
@@ -42,13 +49,14 @@ test('console native calls carry tool descriptions and the saved context on ever
       const { token, ...body } = JSON.parse(raw)
       assert.equal(token, 'fixture-token')
       requests.push({ path: req.url, ...body })
+      const frame = body.tool === 'monitor_wait' ? cameraFrame(++waits) : jpeg
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(req.url === '/state' ? { mode: 'fake', map_name: 'fixture-map', fault_id: 'fixture-fault', fault: {error: 'fixture failure'} }
         : body.tool === 'monitor_wait' ? {frames: [
-            ...[3.5, 2, .5].map(age_s => ({camera: 'head', kind: 'history', age_s, jpeg})),
-            {camera: 'head', kind: 'current', frame_id: 'test-frame', jpeg},
-            {camera: 'left_wrist', kind: 'current', jpeg}, {camera: 'right_wrist', kind: 'current', jpeg},
-            {camera: 'arm_skeleton', kind: 'estimated_geometry', jpeg}], arm_state: {tcp_spacing_mm: 612}}
+            ...[3.5, 2, .5].map(age_s => ({camera: 'head', kind: 'history', age_s, jpeg: frame})),
+            {camera: 'head', kind: 'current', frame_id: 'test-frame', jpeg: frame},
+            {camera: 'left_wrist', kind: 'current', jpeg: frame}, {camera: 'right_wrist', kind: 'current', jpeg: frame},
+            {camera: 'arm_skeleton', kind: 'estimated_geometry', jpeg: frame}], arm_state: {tcp_spacing_mm: 612}}
         : body.tool === 'observe_robot' && body.arguments.include_arm_render
           ? {frames: ['head', 'left_wrist', 'right_wrist', 'arm_skeleton'].map(camera => ({camera, jpeg}))}
         : body.tool === 'observe_robot' ? {arm_state: {frame: 'lift_mount_midpoint', arms: {left: {gripper_mm: 61}}}}
@@ -76,8 +84,8 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.deepEqual(request.tools.map(t => t.function.name).sort(), toolNames)
       const step = modelRequests.length
       modelRequests.push(request)
-      assert.ok(step <= 32)
-      const effort = step < 15 ? 'low' : step < 17 ? undefined : step < 32 ? 'max' : 'high'
+      assert.ok(step <= 36)
+      const effort = step < 15 ? 'low' : step < 17 ? undefined : step < 36 ? 'max' : 'high'
       assert.equal(request.thinking.type, effort ? 'enabled' : 'disabled')
       assert.equal(request.reasoning_effort, effort)
       const currentUser = request.messages.filter(m => m.role === 'user' && typeof m.content === 'string'
@@ -104,8 +112,8 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.match(system, /移动底盘或操作升降柱前双臂必须归零/)
       assert.match(system, /仅两个持物例外.*入框组合.*远端仍搭在源箱边沿.*40 cm/)
       assert.doesNotMatch(system + currentUser, /每次调用一个工具|未知结果不重试|失败立即停止依赖动作|不得自动重试/)
-      assert.match(system, /库房按单取料先用 query_materials/)
-      assert.match(system, /原地下放入框/)
+      assert.match(system, /库房取料.*factory-wam-operation/)
+      assert.match(system, /未确认持物不下放/)
       assert.match(system, /设备故障.*不得强行动作或自动清故障/)
       assert.match(JSON.stringify(request.messages), /真机组合技能/)
       assert.doesNotMatch(system, /右臂下放[大小]物体姿态|入框后.*自动归零/)
@@ -151,21 +159,23 @@ test('console native calls carry tool descriptions and the saved context on ever
       calls[18] = { name: 'monitor_manage', arguments: {action: 'start', goal: '识别模拟物料'} }
       calls[19] = { name: 'wam_start', arguments: {prompt: 'fixture', max_chunks: 2} }
       calls[20] = { name: 'monitor_wait', arguments: {cameras: 'head,left_wrist,right_wrist', include_arm_state: true, include_arm_render: true, operation_id: '0123456789abcdef0123'} }
-      calls[21] = { name: 'observe_robot', arguments: {include_arm_state: true} }
-      calls[22] = { name: 'wam_finish', arguments: {operation_id: '0123456789abcdef0123'} }
-      calls[23] = { name: 'wam_status', arguments: {operation_id: '0123456789abcdef0123'} }
-      calls[24] = { name: 'observe_robot', arguments: {cameras: 'head,left_wrist,right_wrist', lookback_s: 2, include_arm_render: true} }
-      calls[25] = { name: 'get_lift_state', arguments: {} }
-      calls[26] = { name: 'skill', arguments: {name: 'composite-skills'} }
-      calls[27] = { name: 'run_composite_skill', arguments: {name: 'fixture_open'} }
-      calls[28] = { name: 'query_materials', arguments: {queries: ['001']} }
-      calls[29] = { name: 'query_locations', arguments: {location_codes: ['库位11']} }
-      calls[30] = { name: 'run_composite_skill', arguments: {name: 'move_to_target', x: 2, y: -1, heading_deg: 75, height_mm: 250} }
-      if (step === 29) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /A01.*heading_deg.*height_mm/)
-      if (step === 30) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /库位11.*heading_deg.*height_mm/)
-      if (step === 31) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /move_to_target/)
-      if (step === 28) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /release_verified/)
-      if (step === 27) {
+      calls[21] = calls[22] = calls[20]
+      calls[23] = { name: 'observe_robot', arguments: {include_arm_state: true} }
+      calls[24] = { name: 'wam_finish', arguments: {operation_id: '0123456789abcdef0123'} }
+      calls[25] = { name: 'wam_status', arguments: {operation_id: '0123456789abcdef0123'} }
+      calls[26] = { name: 'observe_robot', arguments: {cameras: 'head,left_wrist,right_wrist', lookback_s: 2, include_arm_render: true} }
+      calls[27] = { name: 'get_lift_state', arguments: {} }
+      calls[28] = calls[29] = calls[27]
+      calls[30] = { name: 'skill', arguments: {name: 'composite-skills'} }
+      calls[31] = { name: 'run_composite_skill', arguments: {name: 'fixture_open'} }
+      calls[32] = { name: 'query_materials', arguments: {queries: ['001']} }
+      calls[33] = { name: 'query_locations', arguments: {location_codes: ['库位11']} }
+      calls[34] = { name: 'run_composite_skill', arguments: {name: 'move_to_target', x: 2, y: -1, heading_deg: 75, height_mm: 250} }
+      if (step === 33) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /A01.*heading_deg.*height_mm/)
+      if (step === 34) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /库位11.*heading_deg.*height_mm/)
+      if (step === 35) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /move_to_target/)
+      if (step === 32) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /release_verified/)
+      if (step === 31) {
         const skill = JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1))
         assert.match(skill, /parallel:.*height_mm: 150.*load_arms_position.*follow_gripper: false.*control_gripper.*arms_zero:.*open_grippers: false/s)
         assert.match(skill, /run_composite_skill.*并行执行.*steward-composite.*name: place_small_in_bin/s)
@@ -175,27 +185,33 @@ test('console native calls carry tool descriptions and the saved context on ever
         assert.match(skill, /右臂下放小物体姿态/)
         assert.match(skill, /右臂下放大物体姿态/)
       }
-      if (step === 26) {
+      if (step === 30) {
+        assert.match(JSON.stringify(request.messages), /repeating the exact same tool call/)
         const feedback = JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1))
         assert.match(feedback, /219\.875/)
         assert.match(feedback, /homed_this_boot/)
         assert.match(feedback, /homed_at_unix_s/)
         assert.match(system, /本次主机开机后已成功归零/)
       }
-      if (step === 25) {
+      if (step === 27) {
         const raw = JSON.stringify(request.messages)
         assert.match(raw, /right_wrist/)
         assert.ok((raw.match(/data:image\/jpeg;base64,/g) ?? []).length >= 4)
       }
-      if (step === 21 || step === 22) {
+      if (step === 23 || step === 24) {
         const raw = JSON.stringify(request.messages)
         if (!raw.includes('data:image/jpeg;base64,')) throw new Error('Missing observation: ' + raw.slice(-650))
         assert.match(raw, /test-frame/)
         assert.match(raw, /history.*age_s.*3\.5.*history.*age_s.*2.*history.*age_s.*0\.5.*current.*test-frame/)
-        assert.equal((raw.match(/data:image\/jpeg;base64,/g) ?? []).length, 7)
+        assert.doesNotMatch(raw, /repeating the exact same tool call/)
+        assert.match(raw, /image omitted to fit request image limits/)
+        assert.equal(raw.split(cameraFrame(1)).length - 1, 2)
+        assert.equal(raw.split(cameraFrame(2)).length - 1, 7)
+        assert.equal(raw.split(cameraFrame(3)).length - 1, 7)
+        assert.equal((raw.match(/data:image\/jpeg;base64,/g) ?? []).length, 16)
         assert.match(raw, /arm_skeleton/)
         assert.match(raw, /tcp_spacing_mm/)
-        if (step === 22) assert.match(raw, /lift_mount_midpoint/)
+        if (step === 24) assert.match(raw, /lift_mount_midpoint/)
       }
       const call = step === 15 ? {name: 'skill', arguments: {name: 'factory-wam-operation'}} : calls[step]
       if (step === 16) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool')), /编辑后的模拟规程标记/)
@@ -234,12 +250,17 @@ test('console native calls carry tool descriptions and the saved context on ever
     'http://127.0.0.1:' + runtime.address().port, 'http://127.0.0.1:' + gateway.address().port,
   ], { env: { ...env, PYTHONPATH: join(root, 'src') }, timeout: 75000 }).catch(error => { throw failure || error })
   if (failure) throw failure
-  assert.equal(modelRequests.length, 33)
-  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'observe_robot', 'wam_finish', 'wam_status', 'observe_robot', '/lift-state', 'run_composite_skill', '/query-materials', '/query-locations', 'run_composite_skill'])
+  assert.equal(modelRequests.length, 37)
+  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'monitor_wait', 'monitor_wait', 'observe_robot', 'wam_finish', 'wam_status', 'observe_robot', '/lift-state', '/lift-state', '/lift-state', 'run_composite_skill', '/query-materials', '/query-locations', 'run_composite_skill'])
   const transcript = JSON.parse(stdout)
   assert.equal(transcript.first.agents.robot.sessionId, transcript.second.agents.robot.sessionId)
   assert.notEqual(transcript.second.agents.robot.sessionId, transcript.third.agents.robot.sessionId)
-  const snapshot = { thinkingByTurn: [0, 15, 17, 32].map(i => modelRequests[i].reasoning_effort || 'off'),
+  const snapshot = { thinkingByTurn: [0, 15, 17, 36].map(i => modelRequests[i].reasoning_effort || 'off'),
+    visualHistory: [21, 22, 23].map(i => {
+      const history = JSON.stringify(modelRequests[i].messages)
+      return { retained: (history.match(/data:image\/jpeg;base64,/g) ?? []).length,
+        omitted: (history.match(/image omitted to fit request image limits/g) ?? []).length }
+    }),
     heldRetreat: transcript.first.messages.find(e => e.tool === 'skill' && e.input.name === 'factory-wam-operation')
       .text.split('\n').find(line => line.includes('持物后退一次')),
     toolDefinitions: modelRequests[0].tools.map(t => t.function), requests,

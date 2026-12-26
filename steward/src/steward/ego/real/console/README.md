@@ -193,7 +193,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 ### 工具和观测
 
 - `monitor_capabilities` 返回相机、已配置的视觉后端、缓存上限 `camera_history_s` 和各路实际缓存范围 `lookback_ranges`。`newest_s` 和 `oldest_s` 分别表示最新帧与最早帧距今的秒数，空缓存为 `null`。范围内仍可能缺帧。`monitor_manage` 的 `start`、`update`、`stop` 分别启动、更新和关闭观察。停止观察不会停止执行中的 WAM。
-- `monitor_status` 返回近期事件、策略、观察错误、夹爪和操作进度。`monitor_wait` 等待事件、结束或超时，等待期间无需轮询模型。传入 `cameras` 可在返回事件时一并查看画面。相机不可用时仍返回事件和 `observation_error`。
+- `monitor_status` 返回近期事件、策略、观察错误、夹爪和操作进度。`monitor_wait` 等待事件、结束或超时，等待期间无需轮询模型。传入 `cameras` 可在返回事件时一并查看画面。相机不可用时仍返回事件和 `observation_error`。等待结果用 `monitor_active` 标记策略是否开启，省略完整策略、空的近期记录、空的夹爪和观察错误字段及重复标识。用事件 `id` 回看，用 `operation.operation_id` 继续等待。完整策略和事件见 `monitor_status`，完整姿态标定和阈值见 `observe_robot`。
 - `monitor_wait` 同时指定 WAM 操作 ID 和 `head` 时，从首次夹爪变化起和操作结束时，自动附带最多 3 张头部历史帧。夹爪监控关闭或不可用时从首次等待起采样。范围从本次 WAM 开始或上一回成功取头图起，最多最近 8 秒。取靠近起点、中央和末尾的帧，跳过缺失、冻结和重复图像。先按时间返回历史帧，再返回当前所选相机和可选骨架。按 `frames` 的顺序、`kind`、`received_at` 和 `age_s` 区分各帧。历史帧不参与当前姿态的时间差计算。抽帧无法保证捕获所有瞬间。
 - `observe_robot` 和 `analyze_scene` 默认读取最新画面。相机 ID 用逗号分隔，例如 `head,right_wrist`。传 `lookback_s=29` 回看 29 秒前的画面，或传本轮的 `event_id` 和 `offset_s=-10` 回看事件前 10 秒。两种方式互斥。`lookback_s` 允许 0–120 秒，`offset_s` 允许 −120 至 +5 秒，默认 0。目标时刻须已到达并在最近 120 秒内。
 - 每路相机从连接后开始在内存中缓存最近 120 秒的 JPEG，独立于录制开关。断开或重启后重新积累。按主机接收时刻选择离目标时间 0.5 秒以内的帧，各路接收时间差最多 0.35 秒。超出缓存或缺帧会返回该路的缓存范围。相机离线、画面过期、重复帧持续超过配置时限或时间差过大会拒绝观测。快照接口没有曝光时间，无法证明传感器同步。
@@ -201,7 +201,11 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 默认 `events` 模式仅检测事件。WAM 只通过双臂 CAN 实测开度变化触发夹爪事件，标注 measured。默认阈值为 3 毫米，同一方向连续变化合并。默认 WAM 执行时每 4 秒触发检查，其他阶段每 15 秒检查，连续 20 秒无新 chunk 或夹爪变化触发提醒。选用 local 或 deepseek 时按间隔进行后台视觉判断，前次请求未结束时跳过新采样。DEBUG 和 PROGRESS 不唤醒模型。ATTENTION 默认唤醒，可用 `wake_attention=false` 关闭。DECISION_REQUIRED 和 CRITICAL 始终唤醒等待。同步导航等工具仍需等调用返回才能处理已收集的事件。
 
-主 Agent 直接看图时，所选画面会作为 DSH 附件记录并随会话发送给模型。辅助分析将画面和观察目标发送到选定后端，请求与结果保存在 `wam.log_dir/observations/<任务 ID>/<证据 ID>/`，应按现场数据要求保护和清理。日志留存独立于监控任务的生命周期。
+真机控制台允许连续调用 `monitor_wait`、`monitor_status`、`wam_status` 和 `observe_robot`，其他工具仍受 DSH 重复调用提醒约束。系统提示负责通用执行规则和真机运动限制，Task Context 维护库房流程和现场例外，`factory-wam-operation` 维护预设、视觉判据及纠偏方式。
+
+主 Agent 直接看图时，DSH 保存原始附件。控制台为每次 DeepSeek 请求设置 2.5 MiB 的图片预算（按 Base64 字节计）。超额时 DSH 按出现顺序从最早的图开始替换为占位文字，记录 `image/offload`，后续请求沿用。保留张数随图片大小变化，可能只保留一组中的部分画面。需要补看时按事件或时间从相机缓存重新取图。此预算不改变相机缓存时长、视频录制或独立视觉分析。
+
+辅助分析将画面和观察目标发送到选定后端，请求与结果保存在 `wam.log_dir/observations/<任务 ID>/<证据 ID>/`，应按现场数据要求保护和清理。日志留存独立于监控任务的生命周期。
 
 ### 实时双臂姿态
 

@@ -340,6 +340,26 @@ class Task:
                         operation=self.operation.copy() if self.operation else None,
                         grippers=dict(self.telemetry), recent=list(self.events)[-limit:] if limit else [])
 
+    @staticmethod
+    def _wait_evidence(result):
+        """Trim repeated setup data without modifying shared events or pose samples."""
+        operation = result.get('operation') or {}
+        evidence = {k: v for k, v in result.items() if k not in ('monitor', 'recent', 'task_id')}
+        evidence['monitor_active'] = bool(result.get('monitor'))
+        for key in ('observer_errors', 'grippers'):
+            if not evidence.get(key):
+                evidence.pop(key, None)
+        # Event IDs remain usable for lookback. Preserve any different operation ID.
+        evidence['events'] = [
+            {k: v for k, v in event.items() if k != 'task_id'
+             and not (k == 'operation_id' and v == operation.get('operation_id'))}
+            for event in result['events']
+        ]
+        if pose := result.get('arm_state'):
+            evidence['arm_state'] = {k: v for k, v in pose.items()
+                                     if k not in ('head_mm', 'head_view', 'thresholds_mm')}
+        return evidence
+
     def _target_time(self, args):
         with self.cv:
             self._check()
@@ -440,7 +460,7 @@ class Task:
         if tool == 'monitor_manage':
             return self.manage(args)
         if tool == 'monitor_wait':
-            return self._observe(args, self.wait(args, gone), waiting=True)
+            return self._wait_evidence(self._observe(args, self.wait(args, gone), waiting=True))
         if tool in ('wam_finish', 'wam_status'):
             return self.wam(args, tool == 'wam_finish')
         if tool == 'observe_robot':

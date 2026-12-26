@@ -797,6 +797,26 @@
     },
     {
       "path": "/monitor",
+      "tool": "monitor_wait",
+      "arguments": {
+        "cameras": "head,left_wrist,right_wrist",
+        "include_arm_state": true,
+        "include_arm_render": true,
+        "operation_id": "0123456789abcdef0123"
+      }
+    },
+    {
+      "path": "/monitor",
+      "tool": "monitor_wait",
+      "arguments": {
+        "cameras": "head,left_wrist,right_wrist",
+        "include_arm_state": true,
+        "include_arm_render": true,
+        "operation_id": "0123456789abcdef0123"
+      }
+    },
+    {
+      "path": "/monitor",
       "tool": "observe_robot",
       "arguments": {
         "include_arm_state": true
@@ -824,6 +844,14 @@
         "lookback_s": 2,
         "include_arm_render": true
       }
+    },
+    {
+      "path": "/lift-state",
+      "arguments": {}
+    },
+    {
+      "path": "/lift-state",
+      "arguments": {}
     },
     {
       "path": "/lift-state",
