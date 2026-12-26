@@ -16,6 +16,28 @@ from urllib.request import Request, urlopen
 from steward.net import HttpError
 
 HISTORY_S = 120
+WAIT_WINDOW_S = 8
+
+
+def _head_samples(frames, since, latest, stale):
+    """Prefer both sides of a decision gap as well as its midpoint. Never wait for new frames."""
+    end = latest[1]
+    start = max(since, end - WAIT_WINDOW_S)
+    span = end - start
+    if span < .5:
+        return []
+    margin = min(.5, span / 4)
+    candidates = [f for f in frames if start < f[1] < end and f[1] - f[3] <= stale]
+    if not candidates:
+        return []
+    samples = []
+    seen = {latest[0]}
+    for target in (start + margin, start + span / 2, end - margin):
+        frame = min(candidates, key=lambda f: abs(f[1] - target))
+        if abs(frame[1] - target) <= .25 and frame[0] not in seen:
+            samples.append(frame)
+            seen.add(frame[0])
+    return samples
 
 
 class Frames:
@@ -57,7 +79,7 @@ class Frames:
         with self.lock:
             self.health, self.health_at = health, time.monotonic()
 
-    def select(self, cameras, at=None):
+    def select(self, cameras, at=None, *, head_since=None):
         """Reject stale, missing, frozen or poorly aligned views as one observation."""
         with self.lock:
             now = time.monotonic()
@@ -84,9 +106,19 @@ class Frames:
             times = [f[1] for f in selected.values()]
             if max(times) - min(times) > .35:
                 raise HttpError(503, '多路画面接收时间差过大')
-        return [dict(camera=c, received_at=f[2], age_s=round(now-f[1], 3),
-                     frame_id=hashlib.sha256(f[0]).hexdigest()[:20],
-                     jpeg=base64.b64encode(f[0]).decode('ascii')) for c, f in selected.items()]
+            history = (_head_samples(self.history['head'], head_since, selected['head'], self.stale)
+                       if head_since is not None and 'head' in selected else [])
+
+        def encode(camera, frame):
+            return dict(camera=camera, received_at=frame[2], age_s=round(now-frame[1], 3),
+                        frame_id=hashlib.sha256(frame[0]).hexdigest()[:20],
+                        jpeg=base64.b64encode(frame[0]).decode('ascii'))
+
+        current = [encode(c, f) for c, f in selected.items()]
+        if head_since is None:
+            return current
+        return [dict(encode('head', f), kind='history') for f in history] + [
+            dict(f, kind='current') for f in current]
 
 
 def providers():

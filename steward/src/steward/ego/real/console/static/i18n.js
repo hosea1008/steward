@@ -49,7 +49,7 @@ export const zh = Object.freeze({
   timedMoveUnverified: '定时指令已发送，物理停稳尚未确认',
   monitor_capabilities: '监控能力', monitor_capabilitiesDetail: '读取可用相机、各路回看范围、观察后端和触发方式。',
   monitor_manage: '任务监控', monitor_manageDetail: '启动、更新或停止当前任务的被动监控。',
-  monitor_wait: '等待监控事件', monitor_waitDetail: '等待事件、WAM 结束或超时，可附带画面与双臂姿态。等待期间动作继续。',
+  monitor_wait: '等待监控事件', monitor_waitDetail: '等待事件、WAM 结束或超时。指定操作 ID 和头部相机时，抓取和结束阶段可附带最多 3 张头部历史画面。等待期间动作继续。',
   monitor_status: '监控状态', monitor_statusDetail: '查看夹爪、近期事件和操作进度。',
   observe_robot: '查看现场', observe_robotDetail: '查看实时或最近 120 秒的相机画面，支持按事件或距当前秒数回看。可附带近期双臂状态和骨架图。',
   analyze_scene: '分析画面', analyze_sceneDetail: '请求辅助视觉模型分析实时或最近 120 秒的相机画面。',

@@ -98,6 +98,72 @@ def test_camera_history_survives_chunk_events_and_replays_both_tools_without_rec
         assert [base64.b64decode(f['jpeg']) for f in analyzed] == [b'head-1010']*2
 
 
+def test_wait_bridges_grasp_and_terminal_gaps_only_within_current_operation(camera_clock):
+    with task_fixture() as task:
+        cameras = ['head', 'right_wrist']
+        task.policy = dict(gripper=True, gripper_delta_mm=3)
+        def feed(first, last):
+            for i in range(first, last+1):
+                camera_clock.now = 1000 + i/10
+                for camera in cameras:
+                    task.frames.received(camera, f'{camera}-{i}'.encode())
+            task.frames.update_health(dict.fromkeys(cameras, True))
+
+        def wait(identifier, views='head,right_wrist'):
+            return task.query('monitor_wait', dict(operation_id=identifier, cameras=views), lambda: False)
+
+        feed(0, 20)
+        op = task.start(20)['operation_id']
+        feed(21, 40)
+        task._publish('inspection_due', 'ATTENTION')
+        assert [f['camera'] for f in wait(op)['frames']] == cameras
+        task.gripper('right', 70, 'measured')
+        task.gripper('right', 4, 'measured')
+        feed(41, 86)
+        frames = wait(op)['frames']
+        assert [f['age_s'] for f in frames] == [4.1, 2.3, .5, 0, 0]
+        assert [f['kind'] for f in frames] == ['history']*3 + ['current']*2
+        assert [f['camera'] for f in frames] == ['head']*4 + ['right_wrist']
+        assert len(task.query('observe_robot', dict(cameras=','.join(cameras)), lambda: False)['frames']) == 2
+
+        feed(87, 101)
+        task._publish('inspection_due', 'ATTENTION')
+        assert len(wait(op, 'right_wrist')['frames']) == 1
+        feed(102, 126)
+        task.ended(dict(state='succeeded'))
+        result = wait(op)
+        assert result['reason'] == 'ended'
+        assert [f['age_s'] for f in result['frames']] == [3.5, 2, .5, 0, 0]
+        assert len(wait(op)['frames']) == 2
+
+        retry = task.start(20)['operation_id']
+        feed(127, 146)
+        task._publish('inspection_due', 'ATTENTION')
+        assert len(wait(retry)['frames']) == 2
+        feed(147, 166)
+        task.ended(dict(state='succeeded'))
+        assert [f['age_s'] for f in wait(retry)['frames']] == [1.5, 1, .5, 0, 0]
+
+
+def test_wait_skips_gaps_and_duplicates_without_replacing_live_views(camera_clock):
+    with task_fixture() as task:
+        op = task.start(20)
+        for delay, image in [(0, b'old'), (1, b'old'), (10.5, b'live'), (14, b'middle'),
+                             (17.5, b'middle'), (18, b'live')]:
+            camera_clock.now = 1000 + delay
+            task.frames.received('head', image)
+        task.frames.update_health({'head': True})
+        task.ended(dict(state='succeeded'))
+        args = dict(operation_id=op['operation_id'], cameras='head')
+        result = task.query('monitor_wait', args, lambda: False)
+        assert [f['age_s'] for f in result['frames']] == [4, 0]
+        camera_clock.now += 2
+        task.frames.received('head', b'fresh')
+        result = task.query('monitor_wait', args, lambda: False)
+        assert [f['age_s'] for f in result['frames']] == [0]
+        assert result['reason'] == 'ended'
+
+
 def test_history_reports_bounds_gaps_expiry_and_invalid_requests(camera_clock):
     with task_fixture() as task:
         def observe(**args):

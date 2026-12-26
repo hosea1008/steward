@@ -57,6 +57,8 @@ class Task:
         self.revision = 0
         self.workers = []
         self.operation = None
+        self.head_since = None
+        self.grasp_started = False
         self.finish = threading.Event()
         self.telemetry = {}
         self.last_change = {}
@@ -238,6 +240,8 @@ class Task:
                 return
             current = 'opening' if mm > previous else 'closing'
             if current != direction or now - changed >= .65:
+                if self._active():
+                    self.grasp_started = True
                 self._publish('gripper_' + current, 'ATTENTION', side=side, source=source,
                               from_mm=round(previous, 2), to_mm=round(mm, 2))
                 self.progress_at = changed = now
@@ -252,6 +256,8 @@ class Task:
             self.pending = {k: e for k, e in self.pending.items() if k[0] == 'observer_unavailable'}
             self.last_change.clear()
             self.progress_at = time.monotonic()
+            self.head_since = self.progress_at
+            self.grasp_started = False
             self._publish('wam_started', 'PROGRESS')
             return self.operation.copy()
 
@@ -356,6 +362,20 @@ class Task:
     def _images(self, args):
         return self.frames.select(self._cameras(args), self._target_time(args))
 
+    def _wait_images(self, cameras, identifier):
+        """Only successful head observations advance this operation's sampling window."""
+        with self.cv:
+            self._operation(identifier)
+            sampling = (self.grasp_started or not self._active() or not self.policy
+                        or not self.policy['gripper'] or '_grippers' in self.observer_errors)
+            since = self.head_since if sampling else None
+        captured = time.monotonic()
+        images = self.frames.select(cameras, head_since=since)
+        with self.cv:
+            self._operation(identifier)
+            self.head_since = max(self.head_since, captured)
+        return images
+
     @staticmethod
     def _pose_requested(args):
         if any(type(args.get(key, False)) is not bool for key in POSE_FLAGS):
@@ -370,7 +390,10 @@ class Task:
         if 'cameras' in args or (not requested and not waiting):
             cameras = self._cameras(args)
             try:
-                images = self.frames.select(cameras, at)
+                if waiting and 'operation_id' in args and 'head' in cameras:
+                    images = self._wait_images(cameras, args['operation_id'])
+                else:
+                    images = self.frames.select(cameras, at)
             except HttpError as exc:
                 if not waiting and not requested:
                     raise
@@ -382,7 +405,7 @@ class Task:
                 pose = self.poses.select(at)
                 if images:
                     pose['camera_skew_ms'] = {image['camera']: round((pose['received_at']-image['received_at'])*1000)
-                                              for image in images}
+                                              for image in images if image.get('kind') != 'history'}
                 if args.get('include_arm_state'):
                     arms = {side: {k: v for k, v in arm.items() if k != 'geometry'}
                             for side, arm in pose['arms'].items()}
@@ -434,6 +457,7 @@ class Task:
         if tool == 'monitor_capabilities':
             return dict(cameras=list(self.frames.history), arm_pose=self.poses is not None, time_source='host_receive', providers=observation.providers(),
                         camera_history_s=observation.HISTORY_S, lookback_ranges=self.frames.ranges(),
+                        wait_head_history=dict(max_frames=3, window_s=observation.WAIT_WINDOW_S),
                         triggers=['interval', 'gripper', 'no_progress', 'visual', 'wam_ended'],
                         finish='script_stop' if self.config['wam']['adapter'] == 'veomni-script' else 'web_stop',
                         levels=LEVELS)

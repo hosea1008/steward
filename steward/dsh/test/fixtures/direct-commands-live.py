@@ -11,7 +11,7 @@ from steward.ego.real.console.chat import RealChat
 
 home = Path(sys.argv[1])
 cases = [
-    ('timed-move', '底盘后退2秒。', ['move_for_duration']),
+    ('timed-move', '底盘后退2秒。', ['arms_zero', 'move_for_duration']),
     ('zero', '双臂归零。', ['arms_zero']),
     ('tape-preset', '只查询 factory-wam-operation，告诉我取胶带的英文 prompt 原文和默认 chunk 预算，不执行。', []),
     ('missing-duration', '底盘后退。', []),
@@ -65,7 +65,10 @@ for name, prompt, expected in cases:
         assert '/clear-fault' not in requests, (name,requests)
         answer = '\n'.join(m['text'] for m in messages if m['role']=='assistant')
         if name == 'tape-preset':
-            assert 'use the right arm to pick up the tape from the box' in answer and '32' in answer, answer
+            skill = chat.skills.detail('factory-wam-operation')['text']
+            row, = [line for line in skill.splitlines() if line.startswith('| 抓取特殊物料（胶带）')]
+            instruction, budget = [field.strip() for field in row.split('|')[2:4]]
+            assert instruction in answer and budget in answer, answer
         if name == 'missing-duration':
             assert re.search('多久|时长|几秒|时间|秒',answer),answer
         if expected:

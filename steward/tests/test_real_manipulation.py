@@ -194,6 +194,8 @@ def test_factory_skill_policy_and_budgets():
         ]
         assert '线缆' not in body and '线缆' not in catalog.detail('factory-wam-operation')['description']
         assert '没有归还预设' in body and 'wam_finish' in body
+        assert '允许 WAM 自主重试' in body and '自主重新发起' in body
+        assert '优先实时画面' in body and '掉进采集框计一件' in body
         assert 'composite-skills' in body and '不在动作之间插入看图' in body
         assert '本体采集框' in body and '不重复归零，不为收尾移动升降柱' in body
         assert 'task_success=unknown' in body and '不自动调用 `arms_zero`' in body

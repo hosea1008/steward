@@ -25,7 +25,8 @@ for name, target, expected, failure in cases:
         assert body['token'] == 'fixture-only'
         requests.append(path)
         if path in ('/state', '/stop'):
-            return {'mode': 'fake', 'motion_enabled': True, 'active': None, 'fault': None,
+            fault = {'error': 'fixture blocked waypoint'} if failure == 'first-leg' and moves else None
+            return {'mode': 'fake', 'motion_enabled': True, 'active': None, 'fault': fault,
                     'map_name': 'fixture-map'}
         if path == '/navigation-state':
             return {'state': 'succeeded', 'pose_valid': failure != 'localization',
@@ -48,7 +49,7 @@ for name, target, expected, failure in cases:
                              begin=lambda: None, stop=lambda: None)
     chat = RealChat({'id': 'fixture', 'name': 'Fake Manhattan robot'}, motion, home, home/'absent.env')
     try:
-        text = (f'这是已授权的模拟设备验收。使用 manhattan-navigation skill，地图 fixture-map，'
+        text = (f'这是已授权的模拟设备验收。双臂已归零且之后未动。使用 manhattan-navigation skill，地图 fixture-map，'
                 f'目标 x={target[0]}、y={target[1]}、heading_deg={target[2]}。'
                 '使用 skill 的默认超时和容差，不需要再次确认。')
         if failure == 'plan':
@@ -65,10 +66,9 @@ for name, target, expected, failure in cases:
         calls = [m for m in transcript if m['role'] == 'tool']
         skills = [m for m in calls if m['tool'] == 'skill']
         assert len(skills) == 1 and skills[0]['input'] == {'name': 'manhattan-navigation'}, (name, calls)
-        # A cached ego_state read may precede loading; task-specific queries and
-        # movement must follow the full skill instructions, not only its summary.
+        # Independent telemetry can be requested alongside the skill.
         skill_index = calls.index(skills[0])
-        assert all(i > skill_index for i, m in enumerate(calls) if m['tool'] in ('get_navigation_state', 'navigate_to_pose'))
+        assert all(i > skill_index for i, m in enumerate(calls) if m['tool'] == 'navigate_to_pose')
         assert '/navigation-state' in requests, (name, requests)
         assert moves == expected, (name, moves, expected, transcript)
         assert '/clear-fault' not in requests

@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { launchProfile } from './profile-test.mjs'
 
-test('DeepSeek executes clear commands and only asks for missing facts on fake hardware', {
+test('DeepSeek zeroes before travel and reports missing inputs on fake hardware', {
   skip: process.env.STEWARD_TEST_DIRECT_COMMANDS !== '1' || !process.env.DEEPSEEK_API_KEY,
   timeout: 420000,
 }, async t => {

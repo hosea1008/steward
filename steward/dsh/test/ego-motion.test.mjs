@@ -44,7 +44,10 @@ test('console native calls carry tool descriptions and the saved context on ever
       requests.push({ path: req.url, ...body })
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(req.url === '/state' ? { mode: 'fake', map_name: 'fixture-map', fault_id: 'fixture-fault', fault: {error: 'fixture failure'} }
-        : body.tool === 'monitor_wait' ? {frames: [{camera: 'head', frame_id: 'test-frame', jpeg},
+        : body.tool === 'monitor_wait' ? {frames: [
+            ...[3.5, 2, .5].map(age_s => ({camera: 'head', kind: 'history', age_s, jpeg})),
+            {camera: 'head', kind: 'current', frame_id: 'test-frame', jpeg},
+            {camera: 'left_wrist', kind: 'current', jpeg}, {camera: 'right_wrist', kind: 'current', jpeg},
             {camera: 'arm_skeleton', kind: 'estimated_geometry', jpeg}], arm_state: {tcp_spacing_mm: 612}}
         : body.tool === 'observe_robot' && body.arguments.include_arm_render
           ? {frames: ['head', 'left_wrist', 'right_wrist', 'arm_skeleton'].map(camera => ({camera, jpeg}))}
@@ -92,11 +95,18 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.match(system, /执行中不询问/)
       assert.match(system, /操作员下达指令后不会再回复/)
       assert.match(system, /避免重复查询/)
-      assert.match(system, /明确抓空，仅按技能的重试条件自主决定/)
+      assert.match(system, /自主选用、组合和重试/)
+      assert.match(system, /优先当前工具反馈和实时状态/)
+      assert.match(system, /仅当实时信息无法解释关键变化时回看历史/)
+      assert.match(system, /查询和技能加载可并行/)
+      assert.match(system, /速度参数优先省略/)
+      assert.match(system, /没有给出距离、时长或目标时.*不移动也不归零/)
+      assert.match(system, /移动底盘或操作升降柱前双臂必须归零/)
+      assert.match(system, /仅两个持物例外.*入框组合.*远端仍搭在源箱边沿.*40 cm/)
+      assert.doesNotMatch(system + currentUser, /每次调用一个工具|未知结果不重试|失败立即停止依赖动作|不得自动重试/)
       assert.match(system, /库房按单取料先用 query_materials/)
       assert.match(system, /原地下放入框/)
-      assert.match(system, /不得为了入框导航或后退/)
-      assert.match(system, /入框时按 composite-skills 调整升降/)
+      assert.match(system, /设备故障.*不得强行动作或自动清故障/)
       assert.match(JSON.stringify(request.messages), /真机组合技能/)
       assert.doesNotMatch(system, /右臂下放[大小]物体姿态|入框后.*自动归零/)
       assert.match(system, /list_arms_positions/)
@@ -108,7 +118,13 @@ test('console native calls carry tool descriptions and the saved context on ever
         assert.match(loaded, /无需用完所有 chunk/)
         assert.match(loaded, /收回到头部相机附近.*轻微晃动/)
         assert.match(loaded, /保持当前姿态，不自动归零或松爪/)
-        assert.match(loaded, /连续没有进展.*停止并报告/)
+        assert.match(loaded, /允许 WAM 自主重试/)
+        assert.match(loaded, /用完预算仍未取到.*自主重新发起/)
+        assert.match(loaded, /掉进采集框计一件/)
+        assert.match(loaded, /持物后退一次.*40 cm.*确认整件已脱离且仍夹稳再下放/)
+        assert.match(loaded, /已滑脱或空爪时不执行持物后退/)
+        assert.match(loaded, /双爪无持物.*左臂观察采集框.*left_wrist/)
+        assert.match(loaded, /不能消除先前的异常/)
       }
       if (step === 1) {
         const loaded = JSON.stringify(request.messages.filter(m => m.role === 'tool'))
@@ -134,7 +150,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       calls[17] = { name: 'monitor_capabilities', arguments: {} }
       calls[18] = { name: 'monitor_manage', arguments: {action: 'start', goal: '识别模拟物料'} }
       calls[19] = { name: 'wam_start', arguments: {prompt: 'fixture', max_chunks: 2} }
-      calls[20] = { name: 'monitor_wait', arguments: {cameras: 'head', include_arm_state: true, include_arm_render: true, operation_id: '0123456789abcdef0123'} }
+      calls[20] = { name: 'monitor_wait', arguments: {cameras: 'head,left_wrist,right_wrist', include_arm_state: true, include_arm_render: true, operation_id: '0123456789abcdef0123'} }
       calls[21] = { name: 'observe_robot', arguments: {include_arm_state: true} }
       calls[22] = { name: 'wam_finish', arguments: {operation_id: '0123456789abcdef0123'} }
       calls[23] = { name: 'wam_status', arguments: {operation_id: '0123456789abcdef0123'} }
@@ -175,6 +191,8 @@ test('console native calls carry tool descriptions and the saved context on ever
         const raw = JSON.stringify(request.messages)
         if (!raw.includes('data:image/jpeg;base64,')) throw new Error('Missing observation: ' + raw.slice(-650))
         assert.match(raw, /test-frame/)
+        assert.match(raw, /history.*age_s.*3\.5.*history.*age_s.*2.*history.*age_s.*0\.5.*current.*test-frame/)
+        assert.equal((raw.match(/data:image\/jpeg;base64,/g) ?? []).length, 7)
         assert.match(raw, /arm_skeleton/)
         assert.match(raw, /tcp_spacing_mm/)
         if (step === 22) assert.match(raw, /lift_mount_midpoint/)
@@ -222,6 +240,8 @@ test('console native calls carry tool descriptions and the saved context on ever
   assert.equal(transcript.first.agents.robot.sessionId, transcript.second.agents.robot.sessionId)
   assert.notEqual(transcript.second.agents.robot.sessionId, transcript.third.agents.robot.sessionId)
   const snapshot = { thinkingByTurn: [0, 15, 17, 32].map(i => modelRequests[i].reasoning_effort || 'off'),
+    heldRetreat: transcript.first.messages.find(e => e.tool === 'skill' && e.input.name === 'factory-wam-operation')
+      .text.split('\n').find(line => line.includes('持物后退一次')),
     toolDefinitions: modelRequests[0].tools.map(t => t.function), requests,
     toolCalls: transcript.first.messages.filter(e => e.role === 'tool').map(e => ({ tool: e.tool, input: e.input, status: e.status })),
     gripperResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'control_gripper').text),

@@ -63,7 +63,7 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 `observe_robot` 和 `analyze_scene` 共用相机选择和回看参数。传 `lookback_s` 指定距当前的秒数，或传本轮的 `event_id` 与可选的 `offset_s`。两者都不传时读取最新画面。各路实际缓存范围由 `monitor_capabilities.lookback_ranges` 提供。历史画面只反映采样时的情况。
 
-`observe_robot` 和 `monitor_wait` 共用 `ctx.ego.monitoring` 的姿态选项。传 `include_arm_state: true` 获取只读关节反馈与空间描述，传 `include_arm_render: true` 附上同一采样的四视图骨架。请求姿态时仅在显式指定 `cameras` 后附上实拍画面。DSH attachments 保存最多三张相机图和一张骨架图，模型收到图像和对应元数据。仅请求状态无需图像输入能力。字段、坐标及限制见[实时双臂姿态](../../../src/steward/ego/real/console/README.md#实时双臂姿态)。
+`observe_robot` 和 `monitor_wait` 共用 `ctx.ego.monitoring` 的姿态选项。传 `include_arm_state: true` 获取只读关节反馈与空间描述，传 `include_arm_render: true` 附上同一采样的四视图骨架。请求姿态时仅在显式指定 `cameras` 后附上实拍画面。DSH attachments 保存最多三张当前相机图和一张骨架图。`monitor_wait` 指定 WAM 操作 ID 和头部相机时可在前面附加最多三张头部历史图，总计最多七张。图片顺序与 `frames` 一致，历史图标有 `kind=history`。仅请求状态无需图像输入能力。字段、坐标及限制见[实时双臂姿态](../../../src/steward/ego/real/console/README.md#实时双臂姿态)。
 
 主 Agent 在同一回合中消费事件。操作 ID 仅对当前回合的当前操作有效。`wam_start` 复用同步工具的参数、驱动校验和运动互斥锁。启动请求返回之后，异步操作由当前回合持有。停止策略和视觉后端配置见[真机控制台](../../../src/steward/ego/real/console/README.md#任务监控)。
 
@@ -83,6 +83,6 @@ WAM 成功仅表示完整执行或按请求提前结束，保留 `task_success=u
 
 `direction` 与 `duration_s` 必填，`speed` 可选、默认 0.2、固定上限 0.5；校验由运行时在打开连接之前完成，不静默截断超限值。方向、单位和范围由工具参数描述送入模型，部署、使用限制及结果语义见控制台指南。修改默认速度或范围时同步运行时解析、工具描述、网页文案和行为测试；地图导航使用独立的可选参数 `linear_speed_m_s`（0.1–0.5 m/s）和 `angular_speed_rad_s`（0.1–0.8 rad/s），均默认 0.2，由 Motion 解析并验证上限后送入控制器。
 
-操作员明确指令作为现场观察后的执行授权；模型可直接调用已注册工具，不为普通动作重复索取安全确认。工具描述区分执行失败与缺少独立物理效果验证，后者不单独增加审批步骤。故障锁、参数校验、限速和取消语义仍由运行时执行，故障恢复不能伪造操作员的停稳检查事实。
+操作员明确指令作为现场观察后的执行授权。模型在任务范围内自主调用工具，优先复用当前反馈和默认速度参数。独立查询和技能加载可一并发起，涉及并行运动时使用已声明的组合。工具描述区分执行失败与缺少独立物理效果验证，后者不单独增加审批步骤。故障锁、参数校验、限速和取消语义仍由运行时执行，故障恢复不能伪造操作员的停稳检查事实。
 
-交互策略的真实模型回归可用 `STEWARD_TEST_DIRECT_COMMANDS=1 STEWARD_PYTHON=python3 node --test steward/dsh/test/ego-direct-commands-live.test.mjs`，需预先设置 `DEEPSEEK_API_KEY`。它只连接隔离的模拟机器人接口，覆盖明确移动、双臂归零、只读查询胶带预设、缺失时长及已有故障；普通指令中不额外加入“已安全”或“无需确认”等提示。
+交互策略的真实模型回归可用 `STEWARD_TEST_DIRECT_COMMANDS=1 STEWARD_PYTHON=python3 node --test steward/dsh/test/ego-direct-commands-live.test.mjs`，需预先设置 `DEEPSEEK_API_KEY`。它只连接隔离的模拟机器人接口，覆盖移动前双臂归零、单独归零、只读查询胶带预设、缺失时长及已有故障；普通指令中不额外加入“已安全”或“无需确认”等提示。

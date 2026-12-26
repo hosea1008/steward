@@ -59,7 +59,7 @@ export function apply(ctx: Context): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'run_composite_skill',
-    description: 'Run a named automatic sequence declared in the current composite-skills SKILL.md. Read that skill first and select an exact steward-composite name matching the task. One blocking call executes all steps, joining each parallel group before continuing. For rapid repositioning with lift adjustment use move_to_target with all four target fields. It backs up once, then runs X-before-Y navigation at the speed caps in parallel with lift travel. Do not add a separate retreat. Omit target fields for placement. Never repeat internal steps. On interruption or failure inspect steps and stop. Gripper commands do not verify grasp or release.',
+    description: 'Run a named automatic sequence declared in the current composite-skills SKILL.md. Read that skill first and select an exact steward-composite name matching the task. One blocking call executes all steps, joining each parallel group before continuing. For rapid repositioning with lift adjustment use move_to_target with all four target fields. It backs up once, then runs X-before-Y navigation at the speed caps in parallel with lift travel. Do not add a separate retreat. Omit target fields for placement. Start move_to_target with both arms zeroed. Placement is a held-object exception. Inspect steps after interruption to avoid duplicating completed actions. Gripper commands do not verify grasp or release.',
     parameters: {
       name: { type: 'string', required: true, description: 'Exact name in a steward-composite block. No inline steps or argument overrides.' },
       x: { type: 'number', description: 'Travel only. Target X on the active map, meters.' },
@@ -70,7 +70,7 @@ export function apply(ctx: Context): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'control_gripper',
-    description: 'Open or close only the selected real grippers without moving arm joints. Use for explicit gripper-only commands. Opening may release objects and closing may pinch. Ask for a missing side or action. Success means the commands were issued. No arrival check, grasp or release verification. Never retry because a gripper might not reach its target. Failure or cancellation may leave a partial command.',
+    description: 'Open or close only the selected real grippers without moving arm joints. Use for task steps or direct gripper commands. Opening may release objects and closing may pinch. Determine side and action from the task. Success means the commands were issued. No arrival check, grasp or release verification. Never retry because a gripper might not reach its target. Failure or cancellation may leave a partial command.',
     parameters: {
       side: { type: 'string', required: true, enum: ['left', 'right', 'both'], description: 'Left gripper, right gripper or both grippers.' },
       action: { type: 'string', required: true, enum: ['open', 'close'], description: 'open targets each selected gripper’s maximum travel. close targets zero opening.' },
@@ -83,7 +83,7 @@ export function apply(ctx: Context): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'load_arms_position',
-    description: 'Physically move both arms to a named pose saved by record_arms_position for this robot. Use only for an explicit request to restore or load a pose. Check the exact name with list_arms_positions first. Interpolate from current measurements without zeroing. Keep both gripper targets unchanged by default. Restore recorded openings only when explicitly requested, as this can release or grasp objects. Joint-space interpolation has no collision planning. Ask only for a missing name. Require state=succeeded and arrival_confirmed=true for joint arrival. If gripper_arrival_confirmed=false, report the warning without retrying or stopping the arms. Never infer grasp success from joint arrival.',
+    description: 'Physically move both arms to a named pose saved by record_arms_position for this robot. Use for requested poses or task steps such as changing the viewing angle. Use list_arms_positions to identify suitable poses by name and comment. Interpolate from current measurements without zeroing. Keep both gripper targets unchanged by default. Restore recorded openings only when explicitly requested, as this can release or grasp objects. Joint-space interpolation has no collision planning. Require state=succeeded and arrival_confirmed=true for joint arrival. If gripper_arrival_confirmed=false, report the warning without retrying or stopping the arms. Never infer grasp success from joint arrival.',
     parameters: {
       name: { type: 'string', required: true, description: 'Exact recorded pose name, 1–128 characters. Never guess or substitute a different pose.' },
       speed_percent: { type: 'number', description: 'Integer 1–100, default 80. Sets the Piper controller speed percentage and the trajectory rate limit in degrees/s for joints and mm/s for grippers. Minimum trajectory duration is one second.' },
@@ -92,7 +92,7 @@ export function apply(ctx: Context): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'record_arms_position',
-    description: 'Record the current measured pose of both real arms on disk. Ask the operator for any missing pose name and comment together BEFORE calling. Never invent either value. No movement, enabling, zeroing or gripper commands. Each side records six joint angles in millidegrees, six motor reports and gripper opening in micrometers. A duplicate name fails without overwriting. Ask for a new name instead of renaming or retrying automatically. Report the saved name only on state=succeeded.',
+    description: 'Record the current measured pose of both real arms on disk. Require the operator to supply the pose name and comment. Never invent either value. No movement, enabling, zeroing or gripper commands. Each side records six joint angles in millidegrees, six motor reports and gripper opening in micrometers. A duplicate name fails without overwriting. Report a missing or duplicate name without saving. Report the saved name only on state=succeeded.',
     parameters: {
       name: { type: 'string', required: true, description: 'Unique operator-supplied pose name for this robot, 1–128 characters.' },
       comment: { type: 'string', required: true, description: 'Operator-supplied pose annotation, 1–2000 characters.' },
@@ -105,12 +105,12 @@ export function apply(ctx: Context): void {
     output, execute: async (args, exec) => json(await navigation.readState(args, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'ego_state', description: 'Read cached real-motion state, faults, configured map, speed limits and lift_origin. lift_origin.origin=homed_this_boot means the lift homed successfully during this host boot. Use list_arms_positions to find saved poses. Does not contact actuators or measure the current pose.',
+    name: 'ego_state', description: 'Read cached real-motion state, faults, configured map, speed limits and lift_origin. Check before the first motion if not already known. lift_origin.origin=homed_this_boot means the lift homed successfully during this host boot. Use list_arms_positions to find saved poses. Does not contact actuators or measure the current pose.',
     parameters: {}, output, execute: async (_, exec) => json(await ego.summary(exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'navigate_to_pose',
-    description: 'Move the real chassis to one absolute map pose. x/y are meters; heading_deg is degrees from map +X. Requires the named map already loaded and localized. Translation and rotation both default to 0.2; optional linear_speed_m_s is 0.1–0.5 m/s and angular_speed_rad_s is 0.1–0.8 rad/s. Hard caps cannot be overridden. Obstacle avoidance enabled. Use defaults without asking for speeds when the operator omits them. Blocks until success or failure; inspect state before dependent actions. Never retry an uncertain outcome. No object locations or routes are inferred.',
+    description: 'Move the real chassis to one absolute map pose. x/y are meters; heading_deg is degrees from map +X. Requires the named map already loaded and localized. Translation and rotation both default to 0.2; optional linear_speed_m_s is 0.1–0.5 m/s and angular_speed_rad_s is 0.1–0.8 rad/s. Hard caps cannot be overridden. Obstacle avoidance enabled. Use defaults without asking for speeds when the operator omits them. Blocks until success or failure; inspect state before dependent actions. Resolve the current pose and operation state before retrying. No object locations or routes are inferred.',
     parameters: {
       linear_speed_m_s: { type: 'number', description: 'Translation speed in m/s, 0.1–0.5; default 0.2. Reject values above the hard cap.' },
       angular_speed_rad_s: { type: 'number', description: 'Rotation speed in rad/s, 0.1–0.8; default 0.2. Reject values above the hard cap.' },
@@ -125,11 +125,11 @@ export function apply(ctx: Context): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'move_for_duration',
-    description: 'Move the real chassis in its own body frame for a finite duration via the NAVIS virtual joystick. forward/backward translate along X; turn_left/turn_right rotate about Z; shift_left/shift_right translate along Y and require a chassis that supports lateral motion. Speed is a positive magnitude: default 0.2, hard maximum 0.5; translation uses m/s and rotation rad/s. Requires a known direction and duration. Treat an explicit operator command as authorization after their site observation; do not routinely ask for clearance or permission again. Report any known concurrent controller/navigation conflict. No map target, localization, path planning or guaranteed obstacle avoidance. Publishes at 10 Hz and sends zero on completion or cancellation. state=succeeded means command transmission completed, NOT measured distance, angle or physical rest; inspect stop evidence and report its limits without adding a routine confirmation step; continue authorized steps after success unless concrete contradictory feedback exists. Never automatically retry an uncertain result.',
+    description: 'Move the real chassis in its own body frame for a finite duration via the NAVIS virtual joystick. forward/backward translate along X; turn_left/turn_right rotate about Z; shift_left/shift_right translate along Y and require a chassis that supports lateral motion. Speed is a positive magnitude: default 0.2, hard maximum 0.5; translation uses m/s and rotation rad/s. Requires a known direction and duration. Treat an explicit operator command as authorization after their site observation; do not routinely ask for clearance or permission again. Report any known concurrent controller/navigation conflict. No map target, localization, path planning or guaranteed obstacle avoidance. Publishes at 10 Hz and sends zero on completion or cancellation. state=succeeded means command transmission completed, NOT measured distance, angle or physical rest; inspect stop evidence and report its limits without adding a routine confirmation step; continue authorized steps after success unless concrete contradictory feedback exists. Resolve uncertain displacement before issuing another move.',
     parameters: {
       direction: { type: 'string', required: true, enum: ['forward', 'backward', 'turn_left', 'turn_right', 'shift_left', 'shift_right'], description: 'Direction relative to the chassis; lateral shifts require compatible hardware.' },
       speed: { type: 'number', description: 'Positive magnitude, greater than 0 and at most 0.5. Default 0.2. m/s for translation, rad/s for turning; direction supplies the sign.' },
-      duration_s: { type: 'number', required: true, description: 'Movement-command duration after connection/heartbeat, 0.1–60 seconds. No default: obtain it from the operator or current task context; if missing, ask for duration rather than inventing a value. Does not imply precise distance or angle.' },
+      duration_s: { type: 'number', required: true, description: 'Movement-command duration after connection/heartbeat, 0.1–60 seconds. No default: obtain it from the operator or current task context; derive it from a requested distance and speed if applicable. Do not invent a missing duration. Does not imply precise distance or angle.' },
     }, output, execute: async (args, exec) => json(await motion.moveForDuration(args, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
@@ -158,7 +158,7 @@ export function apply(ctx: Context): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'wam_operate',
-    description: 'Blocking WAM execution, only for explicitly unmonitored requests. For monitored work use wam_start. Moves real arms using the configured client without navigation or automatic zero. Execution cannot verify grasp or release. Never retry failures.',
+    description: 'Blocking WAM execution, only for explicitly unmonitored requests. For monitored work use wam_start. Moves real arms using the configured client without navigation or automatic zero. Execution cannot verify grasp or release. Check the physical result before deciding whether to retry.',
     parameters: wamParameters, output, execute: async (args, exec) => json(await manipulation.operateWam(args, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
@@ -180,7 +180,7 @@ const views = {
   cameras: { type: 'string', description: 'Comma-separated IDs, e.g. head,right_wrist. Default head.' },
   event_id: { type: 'integer', description: 'Optional event ID from this turn. Omit all time parameters for live views.' },
   offset_s: { type: 'number', description: 'Requires event_id. Seconds relative to that event, -120 to +5, default 0. Target must be in the last 120 seconds and already captured.' },
-  lookback_s: { type: 'number', description: 'Seconds before now, 0–120. Use instead of event_id and offset_s. Check monitor_capabilities.lookback_ranges for buffered camera times. Arm history is shorter.' },
+  lookback_s: { type: 'number', description: 'Seconds before now, 0–120. Use instead of event_id and offset_s. Prefer live views. For missing history see monitor_capabilities.lookback_ranges. Arm history is shorter.' },
 } as const
 const armViews = {
   include_arm_state: { type: 'boolean', description: 'Read both arms, J1–J6 degrees, gripper mm, estimated TCP XYZ, direction, distances, labels and recent trend in the moving lift frame. Default false.' },
@@ -217,14 +217,14 @@ function registerMonitoring(ctx: Context, monitor: EgoMonitoring): void {
     parameters: {
       ...armViews,
       operation_id: { type: 'string', description: 'Required while WAM is active. Use the current wam_start ID.' },
-      cameras: { type: 'string', description: 'Optional camera IDs e.g. head,right_wrist. Include fresh images with the event for immediate inspection. Omit to skip real cameras.' },
+      cameras: { type: 'string', description: 'Optional camera IDs e.g. head,right_wrist. With operation_id and head, grasp and terminal waits automatically prepend up to 3 buffered head images in time order, then current views. Images match frames[] order. Compare kind, age_s and received_at for drops or extra items. Omit to skip cameras.' },
       timeout_s: { type: 'number', description: '0.1–120 seconds, default 30. Timeout does not stop motion.' },
     }, output: observationOutput, execute: async (args, exec) => serializeViews(ctx, await monitor('monitor_wait', {
       ...args, operation_id: args.operation_id === undefined ? undefined : wamId(args.operation_id),
-    }, exec.signal), true),
+    }, exec.signal), true, 7),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'wam_start', description: 'Start real dual-arm WAM execution at the current pose using the configured client. Load the operation skill and configure observation first. Returns operation_id immediately. Use monitor_wait next. No other motion until terminal. No automatic retry, zero or release.',
+    name: 'wam_start', description: 'Start real dual-arm WAM execution at the current pose using the configured client. Load the operation skill and configure observation first. Returns operation_id immediately. Use monitor_wait next. No other motion until terminal. WAM may repeat grasps. Monitor for success, drops and wrong targets. After terminal, retry as needed based on current feedback.',
     parameters: wamParameters, output, execute: async (args, exec) => json(await monitor('wam_start', args, exec.signal)),
   })))
   for (const name of ['wam_status', 'wam_finish'] as const) {
@@ -275,10 +275,10 @@ const observationOutput = {
   ],
 }
 
-async function serializeViews(ctx: Context, result: JsonObject, optional: boolean) {
+async function serializeViews(ctx: Context, result: JsonObject, optional: boolean, maxImages = 4) {
   const { frames, ...state } = result
   if (frames === undefined && optional) return { evidence: json(state), images: [] }
-  if (!Array.isArray(frames) || !frames.length || frames.length > 4) throw new Error('相机画面数量无效')
+  if (!Array.isArray(frames) || !frames.length || frames.length > maxImages) throw new Error('相机画面数量无效')
   const images = [], metadata = []
   for (const frame of frames) {
     if (!frame || typeof frame.jpeg !== 'string' || typeof frame.camera !== 'string') throw new Error('相机数据无效')
