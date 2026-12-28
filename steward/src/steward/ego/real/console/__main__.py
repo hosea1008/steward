@@ -10,6 +10,7 @@ from .config import DEFAULT_CONFIG_DIR, load_configs
 from .server import make_server
 from .service import Console
 from .chat import ConsoleAgent, ROOT
+from .wam_server import WamServer
 from steward.world.chat import load_env_file
 
 
@@ -35,10 +36,28 @@ def main():
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: done.set())
     try:
-        http = make_server(console, args.port, args.host).start()
+        http = make_server(console, args.port, args.host)
         try:
+            deployments = {}
+            for config in console.configs.values():
+                wam = config['wam']
+                if wam['adapter'] == 'veomni-script' and 'server' in wam:
+                    port = wam['server']['port']
+                    if port == http.port or deployments.setdefault(port, wam) != wam:
+                        raise ValueError(f'WAM 端口 {port} 与控制台或其他配置冲突')
+            for port, wam in deployments.items():
+                console.wam_servers[port] = WamServer(wam)
+            http.start()
             print(f'Real console: {http.url}/console', flush=True)
-            done.wait()
+            previous = {}
+            while not done.is_set():
+                for port, server in console.wam_servers.items():
+                    server.refresh()
+                    status, detail = server.status()
+                    if previous.get(port) != detail:
+                        console.emit('ERROR' if status == 'unavailable' else 'INFO', 'wam', detail)
+                        previous[port] = detail
+                done.wait(1)
         finally:
             http.stop()
     finally:

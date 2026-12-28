@@ -37,6 +37,8 @@
 
 ## 启动
 
+**真机控制台启动时优先复用 8003 上的 VeOmni WAM 服务端，找不到服务时再启动。** 这发生在网页选择机器人之前，使用 `--no-actuation` 也会执行。请为 WAM 留出专用端口。退出控制台会保留服务端。详见[服务端部署](#veomni-wam-与双臂归零部署)。
+
 从仓库根目录运行，需要 Python 3.11+、Node 和 pnpm。Python 环境需安装项目的 `real` 可选依赖（`websocket-client`、`PyYAML` 和录制所用的 `av`）；升降驱动使用 Linux 标准库串口接口，不依赖 ROS、`../agent` 或 NAVIS 源码。
 
 ```sh
@@ -51,6 +53,8 @@ PYTHONPATH=steward/src steward/.venv/bin/python -m steward.ego.real.console --ke
 打开网页，选择 **Agilex Cobot Magic** 并点击“加载并连接”。加载配置只建立观测和工具入口，不移动、不自动归零、不切换地图。相机服务和已定位的导航地图需预先运行；升降串口不能被其他控制节点占用。默认地图为 `B308-V3`，相机服务在本机 `5000` 端口。Agent 缺少密钥或 profile 时网页会显示具体原因，画面仍可查看。
 
 `--no-actuation` 启用服务端禁止运动模式：对话和 `ego_state` 可以运行，但所有运动工具在打开设备前被拒绝。适合验证模型连接与页面。正常模式下，操作员可发送任务或直接点击“双臂使能”。页面没有登录认证，只应向可信操作员网络开放；`--host 127.0.0.1` 可限制为本机访问。
+
+默认配置的 `lift.port` 通过 `/dev/serial/by-path/` 绑定升降柱的物理 USB 插口，避免无唯一序列号的同型号串口设备共用 `by-id` 路径。更换插口或 USB 集线器后，请重新核对路径，更新配置并重启控制台。先用 `get_lift_state` 只读验证通信。
 
 ## 双臂使能
 
@@ -208,7 +212,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 默认 `events` 模式仅检测事件。WAM 只通过双臂 CAN 实测开度变化触发夹爪事件，标注 measured。默认阈值为 3 毫米，同一方向连续变化合并。默认 WAM 执行时每 4 秒触发检查，其他阶段每 15 秒检查，连续 20 秒无新 chunk 或夹爪变化触发提醒。选用 local 或 deepseek 时按间隔进行后台视觉判断，前次请求未结束时跳过新采样。DEBUG 和 PROGRESS 不唤醒模型。ATTENTION 默认唤醒，可用 `wake_attention=false` 关闭。DECISION_REQUIRED 和 CRITICAL 始终唤醒等待。同步导航等工具仍需等调用返回才能处理已收集的事件。
 
-已配置双臂反馈且开启任务监控时，运行中的 WAM 会复用只读姿态缓存。右臂先离开收回区，再连续至少 0.25 秒同时满足 `retracted` 和 `pointing_down`，触发 `right_arm_retracted_down`（DECISION_REQUIRED）。当前配置为夹持中心前伸不超过 240 mm、夹爪俯角至少 30°。同一操作内要重新前伸至 `extended` 才能再次触发。姿态缺失中断计时并报告观察错误，恢复反馈后自动继续。事件只唤醒等待或在下一次等待时返回，不能中断模型推理，也不会自行发出停止或运动指令。主 Agent 根据相机证据判断持物并调用 `wam_finish`。
+已配置双臂反馈且开启任务监控时，运行中的 WAM 会复用只读姿态缓存。右臂离开收回区后，连续至少 0.25 秒满足以下条件会触发一次 DECISION_REQUIRED。夹持中心已收回（当前前伸不超过 240 mm），且手臂抬高、夹爪近水平（俯仰角在 ±10° 内）、朝上或朝下（仰角或俯角至少 30°）之一成立。右臂六个关节均在零位 ±1° 内时不触发并重置计时，夹爪开度不影响判断。夹爪朝下时沿用 `right_arm_retracted_down`，其余符合条件的姿态报告 `right_arm_retracted`。同一操作内要重新前伸至 `extended`（当前至少 400 mm）才能再次触发。姿态缺失中断计时并报告观察错误，恢复反馈后自动继续。事件只唤醒等待或在下一次等待时返回，不能中断模型推理，也不会自行发出停止或运动指令。主 Agent 根据相机证据判断持物并调用 `wam_finish`。
 
 真机控制台允许连续调用 `monitor_wait`、`monitor_status`、`wam_status` 和 `observe_robot`，其他工具仍受 DSH 重复调用提醒约束。系统提示负责通用执行规则和真机运动限制，Task Context 维护库房流程和现场例外，`factory-wam-operation` 维护预设、视觉判据及纠偏方式。
 
@@ -256,9 +260,15 @@ Python 测试使用模拟驱动，DSH 录制测试使用独立 HTTP 模型与设
 
 归零前若检测到硬件急停，工具拒绝执行。归零要求连续 5 次新反馈中全部 12 个关节距零位不超过 1°。打开夹爪时仍需有效开度反馈，左右夹爪各允许 10 毫米误差。超过时返回 `gripper_arrival_confirmed=false` 和提示，不因开度偏差等待、重试或急停。关节到位不能证明持物已释放。执行中超时或非人工取消会请求双臂电子急停，机械臂可能下落。人工点击“停止任务”时请求保持实测关节角。清除软件故障不会解除硬件急停。归零过程中如已采到反馈，失败结果中的 `last_feedback` 保存最近一次关节角度、夹爪开度和误差。
 
-[机器人 JSON](configs/agilex-cobot-magic.json) 默认使用 `wam.adapter=veomni-script`。`wam.client_script` 指向 `/home/agilex/models/Causal-WAM-Veomni/scripts/causal_cosmos3/client_scripts/piper_client.sh`。先启动配套模型服务。Steward 每次以独立参数执行 `bash <client_script> --prompt "<prompt>" --max-chunks <max_chunks>`，其他参数来自脚本加载的客户端配置。
+[机器人 JSON](configs/agilex-cobot-magic.json) 默认使用 `wam.adapter=veomni-script`。真机控制台启动时读取 `wam.server`，使用 Linux 的 `lsof` 和 `/proc` 检查指定端口和上一次尚在加载的服务进程。复用已识别的 WAM 监听进程，也能复用本控制台先前启动、仍在加载的模型。若端口已占用且无法识别 WAM，保留原进程并报告冲突。启动命令为 `PYTHON_BIN=<server.python> bash <server.script> --port <server.port>`。退出控制台、断开机器人、停止任务都保留服务端。
 
-加载设备时可通过 `wam.api_url` 的 `GET /status` 查看网站报告的服务状态。脚本模式不依赖这个接口，不写网页配置，不调用网页启停接口。旧驱动仅在显式配置 `veomni-web` 时使用，脚本出错不会切换驱动或重试。
+默认服务端和客户端都位于 `/home/agilex/models/agent_wam/Causal-WAM-Veomni/scripts/causal_cosmos3/`。每次调用执行 `bash <client_script> --prompt "<prompt>" --max-chunks <max_chunks> --port 8003`。端口来自 `wam.server.port`，Agent 只能传入任务指令与 chunk 上限。其他参数由客户端配置提供。
+
+服务端日志为 `wam.log_dir` 下的 `server-8003.log`，启动新模型时覆盖，复用服务时保留。服务端在 CUDA 预热完成前就会绑定端口。对于有启动记录的进程，控制台等到服务端输出 `Causal inference listening on ws://` 和配置端口后才允许发起任务，避免通过 WebSocket 探测占用推理会话。没有本地启动记录的外部 VeOmni 服务按监听状态接入，无法从本地日志确认预热进度。启动失败、服务进程退出或客户端脚本缺失时查看“设备与接口”和日志。
+
+加载配置后，操作员可在“设备与接口”的 VeOmni WAM 卡片上点击“停止”或“重启”。停止会向当前服务端发送 SIGTERM，5 秒后仍未退出则发送 SIGKILL。服务停止后保持关闭，重启会在确认旧进程退出后启动新模型。任务执行期间两个按钮禁用。控制台通过 `POST /api/wam/server` 提交 `action`（`stop` 或 `restart`）、当前 `generation` 和一次性 `nonce`。此操作不提供给 Agent。
+
+自管模型服务时移除 `wam.server`。此时控制台不启停模型服务，也不传 `--port`，可选的 `wam.api_url` 仅用于加载时读取网站 `GET /status`。旧驱动仅在显式配置 `veomni-web` 时使用，脚本出错不会切换驱动或重试。
 
 脚本通过 `exec` 启动 Piper 客户端，保留原 PID。停止仅针对该 PID，不影响模型服务或其他客户端。收到 SIGTERM 后 4 秒内未退出则发送 SIGKILL，强制退出按故障处理。正常提前结束要求客户端报告 `stopped` 并返回 130，跑满预算要求报告 `complete`、完成指定数量的 chunk 并返回 0。
 

@@ -106,7 +106,10 @@ def boot_cobot_magic(config: dict, emit) -> list[dict]:
             if not Path(address).is_file():
                 raise ValueError('找不到 Piper 推理启动脚本')
             status, detail = 'available', '本地推理脚本可用，未验证模型服务'
-            if wam.get('api_url'):
+            if 'server' in wam:
+                address = f"ws://127.0.0.1:{wam['server']['port']}"
+                status, detail = 'unknown', '正在检查本地 WAM 服务端'
+            elif wam.get('api_url'):
                 # The optional website probe is informational only. Execution needs no website API.
                 service = read_json(wam['api_url'].rstrip('/') + '/status', config['request_timeout_s'])
                 if service['server']['ready'] is not True:

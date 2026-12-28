@@ -69,7 +69,7 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 `observe_robot` 和 `monitor_wait` 共用 `ctx.ego.monitoring` 的姿态选项。传 `include_arm_state: true` 获取只读关节反馈与空间描述，传 `include_arm_render: true` 附上同一采样的四视图骨架。请求姿态时仅在显式指定 `cameras` 后附上实拍画面。DSH attachments 保存最多四张当前相机图和一张骨架图。`monitor_wait` 指定 WAM 操作 ID 和头部相机时可在前面附加最多三张头部历史图，总计最多八张。图片顺序与 `frames` 一致，历史图标有 `kind=history`。仅请求状态无需图像输入能力。字段、坐标及限制见[实时双臂姿态](../../../src/steward/ego/real/console/README.md#实时双臂姿态)。
 
-主 Agent 在同一回合中消费事件。`right_arm_retracted_down` 提醒主 Agent 立即检查头部和右腕画面，确认抓稳后请求结束 WAM。姿态事件不证明抓取成功，不直接控制设备。操作 ID 仅对当前回合的当前操作有效。`wam_start` 复用同步工具的参数、驱动校验和运动互斥锁。启动请求返回之后，异步操作由当前回合持有。停止策略和视觉后端配置见[真机控制台](../../../src/steward/ego/real/console/README.md#任务监控)。
+主 Agent 在同一回合中消费事件。`right_arm_retracted` 和 `right_arm_retracted_down` 都提醒主 Agent 立即检查头部和右腕画面，确认抓稳后请求结束 WAM。姿态事件不证明抓取成功，不直接控制设备。操作 ID 仅对当前回合的当前操作有效。`wam_start` 复用同步工具的参数、驱动校验和运动互斥锁。启动请求返回之后，异步操作由当前回合持有。停止策略和视觉后端配置见[真机控制台](../../../src/steward/ego/real/console/README.md#任务监控)。
 
 ## WAM 和双臂归零
 

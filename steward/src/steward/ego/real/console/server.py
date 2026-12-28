@@ -27,6 +27,13 @@ def make_server(console: Console, port: int = 8400, host: str = '0.0.0.0') -> Js
         return Binary(console.frame(query.get('id', ''), number(query, 'generation')),
                       'image/jpeg', {'Cache-Control': 'no-store'})
 
+    def control_wam(query, body):
+        if (not isinstance(body, dict) or body.keys() != {'generation', 'nonce', 'action'}
+                or type(body['generation']) is not int or not isinstance(body['nonce'], str)
+                or not body['nonce'].isascii() or body['action'] not in ('stop', 'restart')):
+            raise HttpError(400, '无效的 WAM 服务端操作')
+        return console.control_wam(body['generation'], body['nonce'], body['action'])
+
     def enable_arms(query, body):
         if (not isinstance(body, dict) or body.keys() != {'generation', 'nonce', 'fault_id'}
                 or type(body['generation']) is not int or not isinstance(body['nonce'], str)
@@ -88,6 +95,7 @@ def make_server(console: Console, port: int = 8400, host: str = '0.0.0.0') -> Js
         ('POST', '/api/disconnect'): lambda q, b: console.unload(),
         ('GET', '/api/camera/frame'): frame,
         ('POST', '/api/arms/enable'): enable_arms,
+        ('POST', '/api/wam/server'): control_wam,
         ('POST', '/api/chat'): chat,
         ('POST', '/api/chat/heartbeat'): lambda q, b: heartbeat(b),
         ('POST', '/api/chat/leave'): lambda q, b: heartbeat(b, True),

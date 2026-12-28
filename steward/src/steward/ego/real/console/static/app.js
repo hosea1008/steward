@@ -53,9 +53,30 @@ function resetCameras(config) {
     cameras.set(spec.id, {spec, img, overlay, badge, loading: false, live: false, url: null});
   }
 }
+let wamAction = '', wamError = '', consumedWamNonce = null;
+async function controlWam(action, s) {
+  if (wamAction || !s.wam_nonce || s.wam_nonce === consumedWamNonce) return;
+  wamError = '';
+  wamAction = action;
+  drawDevices(s);
+  try {
+    await api('/api/wam/server', {action, generation: s.generation, nonce: s.wam_nonce});
+    consumedWamNonce = s.wam_nonce;
+  } catch (e) {
+    if (generation === s.generation) wamError = e.message;
+  } finally {
+    wamAction = '';
+    if (state) drawDevices(state);
+  }
+}
 function drawDevices(s) {
   const rows = [...s.devices];
   if (!rows.length && selected()) for (const arm of selected().arms) rows.push({...arm, address: arm.device, status: 'unknown', detail: t('loadFirst')});
+  const disabled = Boolean(busy || wamAction || !s.wam_nonce || s.wam_nonce === consumedWamNonce ||
+    s.agent?.busy || s.agent?.motion?.active || s.enabling_arms || s.phase !== 'connected');
+  const signature = JSON.stringify([rows, s.generation, s.wam_nonce, disabled, wamAction, wamError]);
+  if ($('devices').dataset.signature === signature) return;
+  $('devices').dataset.signature = signature;
   $('devices').replaceChildren(...rows.map(row => {
     const n = el('div', 'device'), head = el('div', 'device-head', row.name);
     head.append(el('span', `pill ${['available','reachable','online'].includes(row.status) ? 'good' : row.status === 'unavailable' ? 'bad' : ''}`, t(row.status)));
@@ -71,6 +92,20 @@ function drawDevices(s) {
       }
     }
     n.append(head, el('div', 'device-address', row.address), detail);
+    if (row.id === 'wam' && s.config?.wam?.adapter === 'veomni-script' && s.config.wam.server) {
+      const controls = el('div', 'wam-controls');
+      for (const [action, label, pending] of [['stop', 'wamServerStop', 'wamServerStopping'],
+                                             ['restart', 'wamServerRestart', 'wamServerRestarting']]) {
+        const button = el('button', '', t(wamAction === action ? pending : label));
+        button.type = 'button';
+        button.title = t(s.agent?.busy || s.agent?.motion?.active ? 'wamServerBusy' : label + 'Hint');
+        button.disabled = disabled || (action === 'stop' && row.status === 'stopped');
+        button.onclick = () => controlWam(action, s);
+        controls.append(button);
+      }
+      n.append(controls);
+      if (wamError) n.append(el('div', 'error device-detail', wamError));
+    }
     return n;
   }));
 }
@@ -308,6 +343,7 @@ function render(s) {
   const config = s.config || selected();
   if (generation !== s.generation) stopNotice = '';
   if (s.generation !== generation) {
+    wamError = '';
     $('record').checked = false;
     generation = s.generation; contextBase = null; contextDirty = false; $('context-error').hidden = true;
     resetCameras(config); messageList.replaceChildren(); followMessages = true;

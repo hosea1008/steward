@@ -223,7 +223,7 @@ function registerMonitoring(ctx: Context, monitor: EgoMonitoring, localVision: b
     parameters: {}, output, execute: async (_, exec) => json(await monitor('monitor_status', {}, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'monitor_wait', description: 'Wait for an event, WAM exit or timeout. WAM keeps moving. Check head and wrist images, including on right_arm_retracted_down. Judge wrong-bin attempts only during descent or grasp. During approach, gripper_closing can be a width adjustment. For a clear wrong-bin grasp attempt, wrong item lifted or secure grasp, call wam_finish immediately before investigation. Do not wait for retraction or release. Check operation.state before further motion.',
+    name: 'monitor_wait', description: 'Wait for an event, WAM exit or timeout. WAM keeps moving. Check head and wrist images on right_arm_retracted or right_arm_retracted_down (raised, level, upward or downward return, excluding the zero pose). Judge wrong-bin attempts only during descent or grasp. During approach, gripper_closing can be a width adjustment. For a clear wrong-bin grasp attempt, wrong item lifted or secure grasp, call wam_finish immediately before investigation. Do not wait for retraction or release. Check operation.state before further motion.',
     parameters: {
       ...armViews,
       operation_id: { type: 'string', description: 'Required while WAM is active. Use the current wam_start ID.' },

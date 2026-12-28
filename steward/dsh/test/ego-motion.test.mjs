@@ -53,7 +53,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(req.url === '/state' ? { mode: 'fake', map_name: 'fixture-map', fault_id: 'fixture-fault', fault: {error: 'fixture failure'} }
         : body.tool === 'monitor_wait' ? {events: waits === 3
-            ? [{kind: 'right_arm_retracted_down', level: 'DECISION_REQUIRED', forward_mm: 177, elevation_deg: -38}]
+            ? [{kind: 'right_arm_retracted', level: 'DECISION_REQUIRED', forward_mm: 177, elevation_deg: 38}]
             : [], frames: [
             ...[3.5, 2, .5].map(age_s => ({camera: 'head', kind: 'history', age_s, jpeg: frame})),
             {camera: 'head', kind: 'current', frame_id: 'test-frame', jpeg: frame},
@@ -139,7 +139,7 @@ test('console native calls carry tool descriptions and the saved context on ever
         assert.match(loaded, /实际下探位置.*深入邻框.*下探或闭合.*wam_finish.*不等提起/)
         assert.match(loaded, /已提起的物体与目标物料明显不符.*wam_finish/)
         assert.match(loaded, /明确错框、错料或已抓稳.*只发 .*wam_finish.*不等收臂.*运行期间不调用 .*query_materials.*query_locations.*操作终态/)
-        assert.match(loaded, /right_arm_retracted_down.*核对本次头部序列和右腕/)
+        assert.match(loaded, /right_arm_retracted.*right_arm_retracted_down.*核对本次头部序列和右腕/)
         assert.match(loaded, /抓稳一件.*wam_finish.*不等 WAM 自行开爪或入框/)
         assert.match(loaded, /重力.*夹持点下方.*优先怀疑远端.*托住/)
         assert.match(loaded, /先侧立.*摊平.*不能单独决定后退/)
@@ -233,7 +233,7 @@ test('console native calls carry tool descriptions and the saved context on ever
         assert.equal((raw.match(/data:image\/jpeg;base64,/g) ?? []).length, 16)
         assert.match(raw, /third.*arm_skeleton/)
         assert.match(raw, /tcp_spacing_mm/)
-        assert.match(raw, /right_arm_retracted_down.*DECISION_REQUIRED.*forward_mm.*177/)
+        assert.match(raw, /right_arm_retracted.*DECISION_REQUIRED.*forward_mm.*177.*elevation_deg.*38/)
         if (step === 25) assert.match(raw, /lift_mount_midpoint/)
       }
       const call = step === 15 ? {name: 'skill', arguments: {name: 'factory-wam-operation'}} : calls[step]

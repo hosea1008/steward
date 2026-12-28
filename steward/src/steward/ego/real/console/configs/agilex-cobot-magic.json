@@ -87,15 +87,22 @@
   "health_interval_s": 2,
   "request_timeout_s": 2,
   "stale_after_s": 5,
+  "alarm_light": {
+    "port": "/dev/serial/by-path/pci-0000:00:14.0-usb-0:6.1:1.0-port0"
+  },
   "lift": {
-    "port": "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0",
+    "port": "/dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0-port0",
     "motor_id": 1,
     "serial_timeout_s": 0.3
   },
   "wam": {
     "adapter": "veomni-script",
-    "client_script": "/home/agilex/models/Causal-WAM-Veomni/scripts/causal_cosmos3/client_scripts/piper_client.sh",
-    "api_url": "http://127.0.0.1:5000/api/veomni",
+    "client_script": "/home/agilex/models/agent_wam/Causal-WAM-Veomni/scripts/causal_cosmos3/client_scripts/piper_client.sh",
+    "server": {
+      "script": "/home/agilex/models/agent_wam/Causal-WAM-Veomni/scripts/causal_cosmos3/server_scripts/server.sh",
+      "python": "/home/agilex/miniconda3/envs/infer-wam-veomni/bin/python",
+      "port": 8003
+    },
     "python": "/home/agilex/miniconda3/envs/piper_new/bin/python",
     "python_paths": [
       "/opt/ros/noetic/lib/python3/dist-packages"

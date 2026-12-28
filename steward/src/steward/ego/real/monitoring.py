@@ -22,6 +22,8 @@ VIEW_FIELDS = ('cameras', 'event_id', 'offset_s', 'lookback_s')
 MAX_EVENT_DELAY_S = 5
 LEVELS = ('DEBUG', 'PROGRESS', 'ATTENTION', 'DECISION_REQUIRED', 'CRITICAL')
 RETURN_HOLD_S = .25
+RETURN_LEVEL_DEG = 10
+RETURN_ZERO_DEG = 1
 
 
 class _RightArmReturn:
@@ -33,16 +35,21 @@ class _RightArmReturn:
         self.armed = False
         self.reported = False
 
-    def update(self, timestamp, labels):
+    def update(self, timestamp, right):
         if timestamp <= self.last:
             return False
         if timestamp - self.last > POSE_MAX_AGE_S:
             self.since = None
         self.last = timestamp
+        labels = right['labels']
         # After the first alert, require a full new reach to avoid wrist oscillation.
         if 'extended' in labels or (not self.reported and 'retracted' not in labels):
             self.armed = True
-        if not self.armed or 'retracted' not in labels or 'pointing_down' not in labels:
+        # The Piper zero pose is both retracted and almost level (about +5°).
+        at_zero = all(abs(joint) <= RETURN_ZERO_DEG for joint in right['joints_deg'])
+        eligible = (abs(right['elevation_deg']) <= RETURN_LEVEL_DEG
+                    or any(label in labels for label in ('raised', 'pointing_up', 'pointing_down')))
+        if not self.armed or 'retracted' not in labels or at_zero or not eligible:
             self.since = None
             return False
         if self.since is None:
@@ -269,9 +276,10 @@ class Task:
                 else:
                     self.observer_errors.pop('_right_arm', None)
                     right = pose['arms']['right']
-                    if self.arm_return.update(pose['received_at'], right['labels']):
+                    if self.arm_return.update(pose['received_at'], right):
                         self.grasp_started = True
-                        self._publish('right_arm_retracted_down', 'DECISION_REQUIRED',
+                        kind = 'right_arm_retracted_down' if 'pointing_down' in right['labels'] else 'right_arm_retracted'
+                        self._publish(kind, 'DECISION_REQUIRED',
                                       forward_mm=right['forward_mm'], elevation_deg=right['elevation_deg'],
                                       gripper_mm=right['gripper_mm'], received_at=pose['received_at'])
                 self.cv.wait(.05)
@@ -558,7 +566,7 @@ class Task:
                         camera_history_s=observation.HISTORY_S, lookback_ranges=self.frames.ranges(),
                         wait_head_history=dict(max_frames=3, window_s=observation.WAIT_WINDOW_S),
                         triggers=['interval', 'gripper', 'no_progress', 'visual', 'wam_ended']
-                                 + (['right_arm_retracted_down'] if self.poses is not None else []),
+                                 + (['right_arm_retracted', 'right_arm_retracted_down'] if self.poses is not None else []),
                         finish='script_stop' if self.config['wam']['adapter'] == 'veomni-script' else 'web_stop',
                         levels=LEVELS)
         raise HttpError(400, '未知监控工具')

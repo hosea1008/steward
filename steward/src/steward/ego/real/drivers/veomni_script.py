@@ -50,10 +50,13 @@ def _stop(client, stop):
 def execute(request):
     """Stop on agent finish, cancellation or parent exit. Only a verified finish can advance the task."""
     directory = Path(request['directory'])
-    script = request['config']['wam']['client_script']
+    wam = request['config']['wam']
+    script = wam['client_script']
     args = request['arguments']
     budget = args['max_chunks']
     command = ['bash', script, '--prompt', args['prompt'], '--max-chunks', str(budget)]
+    if 'server' in wam:
+        command.extend(['--port', str(wam['server']['port'])])
     report = dict(completed_chunks=0)
     stop = dict(requested=False, command_stream_stopped=False, electronic_estop_requested=False,
                 physical_stop_confirmed=False)

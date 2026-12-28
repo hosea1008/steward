@@ -83,6 +83,8 @@ class Motion:
         self.positions_dir = (positions_root or Path(__file__).resolve().parents[4] / 'var' / 'arm-positions') / config['id']
         self.recording = False
         self.wam_recorder = None
+        self.wam_server_status = None
+        self.alarm_light = None
         self.reading_lift = False
         self.lift_origin = LiftOrigin(config, lift_origin_dir, emit)
         self.navigation_factory, self.lift_factory = navigation_factory, lift_factory
@@ -118,6 +120,8 @@ class Motion:
                 b, lambda: self.execute(b.get('tool'), b.get('arguments'), gone))),
             ('POST', '/stop'): lambda q, b: self._request(b, self.stop),
             ('POST', '/clear-fault'): lambda q, b: self._request(b, lambda: self.clear_fault(b.get('arguments'))),
+            ('POST', '/alarm-light'): CancellableHandler(lambda q, b, gone: self._request(
+                b, lambda: self.set_alarm_light(b.get('arguments'), gone))),
             ('POST', '/query-locations'): CancellableHandler(lambda q, b, gone: self._request(
                 b, lambda: self.query_locations(b.get('arguments'), gone))),
             ('POST', '/query-materials'): CancellableHandler(lambda q, b, gone: self._request(
@@ -154,9 +158,38 @@ class Motion:
                                'lift_rpm': LiftController.DEFAULT_SPEED_RPM,
                                'max_lift_rpm': LiftController.MAX_SPEED_RPM, 'lift_height_mm': [0, 750]},
                     'monitoring': self.task.status() if self.task else None,
-                    'tools': [*monitoring.TOOLS, composite.TOOL, 'query_materials', 'query_locations', 'navigate_to_pose', 'lift_move', 'get_lift_state', 'clear_motion_fault', 'get_navigation_state', 'wam_operate', 'arms_zero', 'control_gripper', 'record_arms_position', 'list_arms_positions', 'load_arms_position', 'move_for_duration'],
+                    'tools': [*monitoring.TOOLS, *(['set_alarm_light'] if self.alarm_light else []),
+                              composite.TOOL, 'query_materials', 'query_locations', 'navigate_to_pose', 'lift_move', 'get_lift_state', 'clear_motion_fault', 'get_navigation_state', 'wam_operate', 'arms_zero', 'control_gripper', 'record_arms_position', 'list_arms_positions', 'load_arms_position', 'move_for_duration'],
                     'lift_origin': self.lift_origin.snapshot(),
                     'lift_home': 'explicit only; use lift_origin for this boot unless the motor separately lost power'}
+
+    def set_alarm_light(self, args, peer_gone=lambda: False):
+        """Signal independently of fault locks. Never infer an alarm from a failed motion."""
+        if (not isinstance(args, dict) or args.keys() - {'mode', 'reason'}
+                or args.get('mode') not in ('idle', 'running', 'attention')):
+            raise HttpError(400, '报警灯模式应为 idle、running 或 attention')
+        reason = args.get('reason', '')
+        if not isinstance(reason, str) or len(reason) > 500 or (args['mode'] == 'attention' and not reason.strip()):
+            raise HttpError(400, '人工介入报警需要说明原因，最多 500 字')
+        cancelled, done = threading.Event(), threading.Event()
+        with self.lock:
+            if not self.enabled or not self.alarm_light:
+                raise HttpError(403, '当前连接未启用报警灯')
+            if self.closed or not self.accepting or self.cancel.is_set() or peer_gone():
+                raise HttpError(409, '当前任务已结束')
+            if self.active:
+                raise HttpError(409, '请先结束当前动作，再发送报警灯指令')
+            self.readers[cancelled] = done
+            result = self.alarm_light.request(args['mode'], lambda: cancelled.is_set() or peer_gone())
+        try:
+            return result.result(timeout=3)
+        except TimeoutError as exc:
+            cancelled.set()
+            raise HttpError(504, '报警灯通信超时，现场状态未知') from exc
+        finally:
+            with self.lock:
+                del self.readers[cancelled]
+                done.set()
 
     def _latch_fault(self, fault, tool=None):
         """Assign a new fault identity under the runtime lock, rejecting stale recovery requests."""
@@ -474,6 +507,10 @@ class Motion:
                 raise HttpError(409, '升降柱状态读取期间不能执行升降')
             if self.fault or not self.done.is_set() or self.cancel.is_set():
                 raise HttpError(409, '已有动作、已取消或存在未排除故障；请检查状态')
+            if tool in ('wam_start', 'wam_operate') and self.wam_server_status:
+                status, detail = self.wam_server_status()
+                if status != 'online':
+                    raise HttpError(503, detail)
             self.done.clear()
             self.active = {'tool': tool, 'arguments': args}
 
@@ -631,3 +668,5 @@ class Motion:
             self.closed = True
         self.stop()
         self.http.stop()
+        if self.alarm_light:
+            self.alarm_light.close()

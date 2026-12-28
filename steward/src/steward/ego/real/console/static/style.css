@@ -304,6 +304,22 @@ main {
 .device-detail {
   font-size:11px;
   color:var(--muted);
+  overflow-wrap:anywhere;
+}
+.wam-controls {
+  display:flex;
+  gap:6px;
+  margin-top:7px;
+}
+.wam-controls button {
+  font-size:12px;
+  padding:3px 12px;
+}
+.wam-controls button:first-child {
+  color:var(--bad);
+}
+.wam-controls button:last-child {
+  color:var(--gt);
 }
 .camera-link {
   margin-left:10px;

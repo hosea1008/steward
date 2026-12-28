@@ -59,13 +59,17 @@ def deployment(tmp_path):
     return validate(cfg)
 
 
-def test_script_arguments_are_literal_and_exit_report_matches_budget(deployment, tmp_path):
+@pytest.mark.parametrize('managed', [True, False])
+def test_script_arguments_are_literal_and_exit_report_matches_budget(deployment, tmp_path, managed):
+    if not managed:
+        deployment['wam'].pop('server')
     prompt = f'抓取 "item"; $(touch {tmp_path}/unsafe)\n$HOME'
     result = ArmWorker(deployment, lambda: False).execute('wam_operate', dict(prompt=prompt, max_chunks=128))
     assert result['state'] == 'succeeded' and result['finish_reason'] == 'budget'
     assert result['task_success'] == 'unknown' and result['report']['completed_chunks'] == 128
     assert result['report']['pid'] == int((tmp_path/'bash-pid').read_text()) == int((tmp_path/'pid').read_text())
-    assert json.loads((tmp_path/'args').read_text()) == ['--prompt', prompt, '--max-chunks', '128']
+    endpoint = ['--port', '8003'] if managed else []
+    assert json.loads((tmp_path/'args').read_text()) == ['--prompt', prompt, '--max-chunks', '128', *endpoint]
     assert not (tmp_path/'unsafe').exists() and not (tmp_path/'signal').exists()
     assert 'diagnostic output' in (Path(result['log_dir'])/'client.log').read_text()
 
@@ -118,6 +122,8 @@ def test_agent_cannot_select_a_script_and_config_requires_absolute_path(deployme
     from steward.ego.real.motion import validate_arguments
     with pytest.raises(HttpError):
         validate_arguments('wam_operate', dict(prompt='task', max_chunks=1, client_script='/tmp/test'))
+    with pytest.raises(HttpError):
+        validate_arguments('wam_operate', dict(prompt='task', max_chunks=1, port=8000))
     deployment['wam']['client_script'] = 'relative.sh'
     with pytest.raises(ValueError, match='client_script'):
         validate(deployment)

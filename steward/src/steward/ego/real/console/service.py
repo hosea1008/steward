@@ -26,6 +26,8 @@ class Console:
             if config['model'] not in BOOT_ADAPTERS:
                 raise ValueError(f"没有该型号的启动适配器: {config['model']}")
         self.configs = configs
+        self.wam_servers = {}
+        self.wam_nonce = None
         self.agent_factory = agent_factory
         self.agent = None
         self.lock = threading.RLock()
@@ -79,6 +81,11 @@ class Console:
             self.worker.start()
             return {'generation': self.generation}
 
+    def _wam_server(self, config):
+        wam = config['wam']
+        if wam['adapter'] == 'veomni-script' and 'server' in wam:
+            return self.wam_servers.get(wam['server']['port'])
+
     def _boot(self):
         try:
             config = self.config
@@ -104,6 +111,9 @@ class Console:
                     reader.start()
                 if self.agent_factory:
                     self.agent = self.agent_factory(config, self.emit)
+                    server = self._wam_server(config)
+                    if server:
+                        self.agent.motion.wam_server_status = server.status
                     if 'third_camera' in config and hasattr(self.agent, 'frames'):
                         rtsp = None
                         if third.get('rtsp_url'):
@@ -124,6 +134,8 @@ class Console:
                 self.watchdog = threading.Thread(target=self._watch, name='real-browser-watch', daemon=True)
                 self.watchdog.start()
                 self.enable_nonce = secrets.token_urlsafe(24)
+                if self._wam_server(config):
+                    self.wam_nonce = secrets.token_urlsafe(24)
             self.emit('INFO', 'boot', '连接入口已建立，正在检查实时画面')
             while not self.cancel.is_set():
                 self._health(config)
@@ -223,6 +235,9 @@ class Console:
             self.cancel.wait(config['health_interval_s'])
 
     def _health(self, config):
+        server = self._wam_server(config)
+        if server:
+            self._device_health('wam', *server.status())
         arms = {arm['id']: arm_device(arm) for arm in config['arms']}
         try:
             status = read_json(config['camera_status_url'], config['request_timeout_s'])
@@ -333,6 +348,7 @@ class Console:
             snapshot = dict(
                 phase=self.phase, generation=self.generation, config=self.config,
                 enable_nonce=self.enable_nonce if self.phase == 'connected' else None,
+                wam_nonce=self.wam_nonce if self.phase == 'connected' else None,
                 enabling_arms=self.enabling_arms,
                 devices=list(self.devices), cameras=cameras, runtime=self.runtime,
                 runtime_error=self.runtime_error,
@@ -352,6 +368,32 @@ class Console:
             yield
         finally:
             self.lifecycle.release()
+
+    def control_wam(self, generation, nonce, action):
+        """Pin the current deployment and reject overlapping tasks or repeated button clicks."""
+        with self._operator_action():
+            with self.lock:
+                if (self.phase != 'connected' or generation != self.generation or not self.wam_nonce
+                        or not secrets.compare_digest(nonce, self.wam_nonce)):
+                    raise HttpError(409, 'WAM 操作请求已过期，请刷新页面')
+                server = self._wam_server(self.config)
+                if not server:
+                    raise HttpError(409, '当前配置没有本地 WAM 服务端')
+                if self.agent:
+                    state = self.agent.state()
+                    if state['busy'] or state.get('motion', {}).get('active'):
+                        raise HttpError(409, '请先停止当前任务，再操作 WAM 服务端')
+                self.wam_nonce = None
+            try:
+                status, detail = server.control(action)
+                self._device_health('wam', status, detail)
+                return dict(status=status, detail=detail)
+            except RuntimeError as exc:
+                self._device_health('wam', *server.status())
+                raise HttpError(503, str(exc)) from exc
+            finally:
+                with self.lock:
+                    self.wam_nonce = secrets.token_urlsafe(24)
 
     def enable_arms(self, generation, nonce, fault_id):
         """Consume a single operator action and pin the selected robot through recovery."""
@@ -495,6 +537,7 @@ class Console:
             self.frames.clear()
             self.camera_health.clear()
             self.devices.clear()
+            self.wam_nonce = None
             self.runtime = None
             self.runtime_error = None
             self.phase = 'idle'

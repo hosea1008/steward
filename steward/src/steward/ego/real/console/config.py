@@ -103,6 +103,12 @@ def validate(value: dict) -> dict:
         raise ValueError('lift 必须为对象')
     if not _text(lift.get('port'), 'lift.port').startswith('/dev/'):
         raise ValueError('lift.port 必须是 /dev/ 下的设备地址')
+    if 'alarm_light' in value:
+        light = value['alarm_light']
+        if not isinstance(light, dict) or not _text(light.get('port'), 'alarm_light.port').startswith('/dev/'):
+            raise ValueError('alarm_light.port 必须是 /dev/ 下的设备地址')
+        if Path(light['port']).resolve() == Path(lift['port']).resolve():
+            raise ValueError('报警灯不能与升降柱共用串口')
     if type(lift.get('motor_id')) is not int or not 1 <= lift['motor_id'] <= 247:
         raise ValueError('lift.motor_id 必须在 1–247 之间')
     if type(lift.get('serial_timeout_s')) not in (int, float) or not .05 <= lift['serial_timeout_s'] <= 1:
@@ -113,6 +119,15 @@ def validate(value: dict) -> dict:
         script = Path(_text(wam.get('client_script'), 'wam.client_script'))
         if not script.is_absolute():
             raise ValueError('wam.client_script 必须使用绝对路径')
+        if 'server' in wam:
+            server = wam['server']
+            if not isinstance(server, dict):
+                raise ValueError('wam.server 必须为对象')
+            for key in ('python', 'script'):
+                if not Path(_text(server.get(key), 'wam.server.' + key)).is_absolute():
+                    raise ValueError('wam.server.' + key + ' 必须使用绝对路径')
+            if type(server.get('port')) is not int or not 1 <= server['port'] <= 65535:
+                raise ValueError('wam.server.port 必须是 1–65535 的整数')
     if wam['adapter'] == 'veomni-web' or 'api_url' in wam:
         _url(wam.get('api_url'), 'wam.api_url')
     for field in ('python', 'log_dir'):
