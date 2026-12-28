@@ -25,6 +25,10 @@ def config():
     lambda c: c['cameras'][0].update(snapshot_url='file:///etc/passwd'),
     lambda c: c['cameras'][0].update(snapshot_url='http://user:secret@localhost/frame'),
     lambda c: c['third_camera'].update(stream_url='file:///stream'),
+    lambda c: c['third_camera'].update(rtsp_url='http://localhost/third'),
+    lambda c: c['third_camera'].update(rtsp_url='rtsp://user:pass@localhost/third'),
+    lambda c: c['third_camera'].update(preview_url='rtsp://localhost/third'),
+    lambda c: c['third_camera'].update(snapshot_url='rtsp://localhost/third'),
     lambda c: c['third_camera'].update(fps=True),
     lambda c: c['cameras'][0].update(id='third'),
     lambda c: c['arms'][0].update(device='../can0'),
@@ -145,11 +149,62 @@ def test_mjpeg_reads_each_frame_id_once_and_rejects_a_truncated_part():
         data, 'multipart/x-mixed-replace; boundary=frame')}, port=0).start()
     try:
         frames = adapters.mjpeg_frames(source.url+'/stream', 1, stop)
-        assert next(frames) == next(frames) == b'\xff\xd8jpeg\xff\xd9'
+        assert next(frames) == (b'\xff\xd8jpeg\xff\xd9', 1)
+        assert next(frames) == (b'\xff\xd8jpeg\xff\xd9', 2)
         with pytest.raises(ValueError, match='不完整'):
             next(frames)
     finally:
         source.stop()
+
+
+@pytest.mark.parametrize('rtsp', [False, True])
+def test_unrecorded_external_views_expire_on_session_change_and_ignore_late_snapshots(monkeypatch, rtsp):
+    from types import SimpleNamespace
+    from steward.ego.real.observation import Frames
+
+    cfg = config()
+    cfg.pop('materials_url', None)
+    opened = threading.Event()
+    def offline(url):
+        opened.set()
+        raise ConnectionError('RTSP offline')
+    monkeypatch.setattr('steward.ego.real.console.third_camera.open_rtsp', offline)
+    if not rtsp:
+        cfg['third_camera'].pop('rtsp_url')
+    motion = SimpleNamespace(task=object(), wam_recorder=None, lock=threading.Lock())
+    agent = SimpleNamespace(frames=Frames(cfg), motion=motion, close=lambda: None)
+    requested, release = threading.Event(), threading.Event()
+    calls = []
+
+    def fetch(url, timeout):
+        calls.append(url)
+        if len(calls) == 2:
+            requested.set()
+            release.wait(3)
+        return b'\xff\xd8external\xff\xd9', 'image/jpeg'
+
+    monkeypatch.setattr(service, 'fetch', fetch)
+    monkeypatch.setattr(service, 'read_json', lambda *a: dict(running=True, topics={'third': True},
+                                                              age_ms=4, width=1280, height=720, fps=30))
+    monkeypatch.setitem(service.BOOT_ADAPTERS, cfg['model'], lambda *_: [])
+    monkeypatch.setattr(Console, '_camera', lambda self, camera: self.cancel.wait())
+    monkeypatch.setattr(Console, '_health', lambda *_: None)
+    c = Console({cfg['id']: cfg}, agent_factory=lambda *_: agent)
+    try:
+        c.load(cfg['id'])
+        assert requested.wait(3)
+        if rtsp:
+            assert opened.wait(1)
+        wait_for(lambda: any(d['id'] == 'third' and d['status'] == 'online' for d in c.devices))
+        assert agent.frames.select(['third'])[0]['camera'] == 'third'
+        with motion.lock:
+            motion.task = None
+            agent.frames.new_session()
+        assert calls == [cfg['third_camera']['snapshot_url']]*2
+    finally:
+        release.set()
+        c.close()
+    assert agent.frames.ranges()['third'] is None
 
 
 def test_http_connect_live_frames_health_loss_and_disconnect(monkeypatch):
@@ -184,6 +239,7 @@ def test_http_connect_live_frames_health_loss_and_disconnect(monkeypatch):
             return next(d for d in c.state()['devices'] if d['id'] == 'third')
         wait_for(lambda: third_device()['status'] == 'online')
         assert third_device()['detail'] == '1280×720 · 30 FPS'
+        assert third_device()['address'] == value['third_camera']['rtsp_url']
         third['age_ms'] = 6000
         wait_for(lambda: third_device()['status'] == 'unavailable')
         assert all(camera['live'] for camera in c.state()['cameras'])

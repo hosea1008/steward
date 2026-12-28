@@ -11,6 +11,7 @@ import pytest
 import zstandard
 
 from steward.ego.real.arm_pose import PoseStream
+from steward.ego.real.observation import Frames
 from steward.ego.real.console.chat import ConsoleAgent
 from steward.ego.real.console.config import DEFAULT_CONFIG_DIR, load_configs
 from steward.ego.real.console import recording
@@ -134,7 +135,9 @@ def test_third_camera_records_only_opted_in_turn_and_recovers_after_disconnect(c
     av = pytest.importorskip('av')
     agent = console.agent
     cfg = load_configs(DEFAULT_CONFIG_DIR)['agilex-cobot-magic']
+    cfg['third_camera'].pop('rtsp_url')
     agent.chat.recorder.config['third_camera'] = cfg['third_camera']
+    agent.frames = agent.motion.frames = Frames(cfg)
     attempts, turns = [], []
     got_frame = threading.Event()
     in_wam = threading.Event()
@@ -144,10 +147,10 @@ def test_third_camera_records_only_opted_in_turn_and_recovers_after_disconnect(c
         attempts.append(url)
         if len(attempts) == 1:
             raise OSError('模拟断流')
-        yield jpeg('red')
+        yield jpeg('red'), 1
         got_frame.set()
         assert in_wam.wait(2)
-        yield jpeg('blue')
+        yield jpeg('blue'), 2
         got_wam.set()
         assert stop.wait(2)
 
@@ -174,6 +177,9 @@ def test_third_camera_records_only_opted_in_turn_and_recovers_after_disconnect(c
     turn, = turns
     assert not turn.third_reader.is_alive() and not turn.writer.is_alive()
     assert attempts == [cfg['third_camera']['stream_url']]*2
+    assert agent.frames.history['third'][0][0] == jpeg('red')
+    agent.new_session()
+    assert not agent.frames.history['third']
     info = json.loads(turn.path.read_text())
     assert len(list(turn.path.parent.glob('*.mp4'))) == 4
     third = info['cameras']['third']

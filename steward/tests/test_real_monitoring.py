@@ -79,6 +79,7 @@ def test_camera_history_survives_chunk_events_and_replays_both_tools_without_rec
         assert event_id not in [e['id'] for e in task.events]
         assert all(len(history) == 1201 for history in task.frames.history.values())
         caps = task.query('monitor_capabilities', {}, lambda: False)
+        assert 'third' in caps['cameras']
         assert caps['camera_history_s'] == 120
         assert caps['lookback_ranges'] == {cam: dict(oldest_s=120, newest_s=0) for cam in cameras}
 
@@ -93,9 +94,55 @@ def test_camera_history_survives_chunk_events_and_replays_both_tools_without_rec
         assert observe(lookback_s=120)[0]['age_s'] == 120
         assert observe(lookback_s=0) == observe()
         for target in (dict(event_id=event_id, offset_s=-10), dict(lookback_s=29)):
-            result = task.query('analyze_scene', dict(provider='deepseek', goal='fixture', **target), lambda: False)
+            result = task.query('analyze_scene', dict(provider='deepseek', goal='fixture', cameras='third', **target), lambda: False)
             assert result['frames'][0]['age_s'] == 29
-        assert [base64.b64decode(f['jpeg']) for f in analyzed] == [b'head-1010']*2
+        assert [base64.b64decode(f['jpeg']) for f in analyzed] == [b'third-1010']*2
+
+
+def test_third_camera_rejects_transport_backlog_even_when_source_is_live(camera_clock):
+    frames = observation.Frames(config())
+    frames.update_health({'third': True}, third_status=dict(frame_id=100, fps=30, age_ms=20))
+    camera_clock.now += .2
+    assert not frames.received('third', b'old stream', sequence=80)
+    assert not frames.received('third', b'slow snapshot', requested_at=camera_clock.now-.6)
+    with pytest.raises(HttpError, match='延迟'):
+        frames.select(['third'])
+    assert frames.select(['third'], camera_clock.now-.6)[0]['age_s'] == .6
+    assert frames.received('third', b'live stream', sequence=103)
+    assert frames.select(['third'])[0]['estimated_delay_s'] == .12
+    camera_clock.now += .4
+    with pytest.raises(HttpError, match='延迟'):
+        frames.select(['third'])
+    assert frames.received('third', b'fresh snapshot', requested_at=camera_clock.now-.03)
+    assert frames.select(['third'])[0]['estimated_delay_s'] == .03
+
+
+def test_external_health_and_session_changes_are_independent_of_onboard_views(camera_clock):
+    with task_fixture() as task:
+        frames = task.frames
+        frames.update_health({'third': True})
+        camera_clock.now += frames.stale + 1
+        frames.update_health({'head': True})
+        frames.received('head', b'onboard')
+        frames.received('third', b'external')
+        with pytest.raises(HttpError, match='过期'):
+            frames.select(['third'])
+        frames.update_health({'third': True})
+        assert [f['camera'] for f in frames.select(['head', 'third'])] == ['head', 'third']
+        assert [f['camera'] for f in task.query('observe_robot', {}, lambda: False)['frames']] == ['head']
+        task.policy = dict(gripper=False)
+        op = task.start(20)['operation_id']
+        for live in (True, False):
+            frames.update_health({'third': live})
+            task._publish('inspection_due', 'ATTENTION')
+            result = task.query('monitor_wait', dict(operation_id=op, cameras='head,third'), lambda: False)
+            assert [f['camera'] for f in result['frames']] == (['head', 'third'] if live else ['head'])
+            assert ('observation_error' in result) is not live
+        frames.new_session()
+        assert frames.ranges()['third'] is None and frames.ranges()['head'] is not None
+        cfg = config()
+        cfg.pop('third_camera')
+        assert 'third' not in observation.Frames(cfg).history
 
 
 def test_wait_bridges_grasp_and_terminal_gaps_only_within_current_operation(camera_clock):
@@ -439,6 +486,10 @@ def test_deepseek_observer_keeps_thinking_disabled(monkeypatch):
         assert result['status'] == 'normal'
         assert requests[0]['thinking'] == {'type': 'disabled'}
         assert 'reasoning_effort' not in requests[0]
+        assert 'third' not in requests[0]['messages'][0]['content']
+        observation._vision(dict(provider='deepseek', question='fixture', frames=[dict(camera='third', jpeg='abc')]))
+        assert '方向未知' in requests[1]['messages'][0]['content']
+        assert requests[1]['messages'][1]['content'][1]['text'] == 'third'
     finally:
         server.stop()
 

@@ -130,8 +130,8 @@ class Task:
         if not isinstance(value, str):
             raise HttpError(400, 'cameras 必须为逗号分隔的相机 ID')
         cameras = [c.strip() for c in value.split(',')]
-        if len(cameras) > 3 or len(set(cameras)) != len(cameras) or any(c not in self.frames.history for c in cameras):
-            raise HttpError(400, '请选择 1–3 个不同的已配置相机')
+        if len(cameras) > 4 or len(set(cameras)) != len(cameras) or any(c not in self.frames.history for c in cameras):
+            raise HttpError(400, '请选择 1–4 个不同的已配置相机')
         return cameras
 
     def _spawn(self, callback, revision, policy):
@@ -466,6 +466,22 @@ class Task:
             raise HttpError(400, '姿态选项必须为布尔值')
         return any(args.get(key) for key in POSE_FLAGS)
 
+    def _views(self, cameras, at, operation_id, result):
+        """An optional external view must not discard usable onboard evidence."""
+        def read(ids):
+            if operation_id is not None and 'head' in ids:
+                return self._wait_images(ids, operation_id)
+            return self.frames.select(ids, at)
+
+        try:
+            return read(cameras)
+        except HttpError as exc:
+            if 'third' not in cameras or len(cameras) == 1:
+                raise
+            images = read([cam for cam in cameras if cam != 'third'])
+            result['observation_error'] = f'未附上第三人称画面。{exc}'
+            return images
+
     def _observe(self, args, result, waiting=False):
         """Return partial evidence explicitly. Camera failure cannot suppress a WAM result."""
         requested = self._pose_requested(args)
@@ -473,11 +489,9 @@ class Task:
         images = []
         if 'cameras' in args or (not requested and not waiting):
             cameras = self._cameras(args)
+
             try:
-                if waiting and 'operation_id' in args and 'head' in cameras:
-                    images = self._wait_images(cameras, args['operation_id'])
-                else:
-                    images = self.frames.select(cameras, at)
+                images = self._views(cameras, at, args.get('operation_id') if waiting else None, result)
             except HttpError as exc:
                 if not waiting and not requested:
                     raise
@@ -540,6 +554,7 @@ class Task:
             return self.status()
         if tool == 'monitor_capabilities':
             return dict(cameras=list(self.frames.history), arm_pose=self.poses is not None, time_source='host_receive', providers=observation.providers(),
+                        **({'third_time_source': 'estimated_sample'} if 'third' in self.frames.history else {}),
                         camera_history_s=observation.HISTORY_S, lookback_ranges=self.frames.ranges(),
                         wait_head_history=dict(max_frames=3, window_s=observation.WAIT_WINDOW_S),
                         triggers=['interval', 'gripper', 'no_progress', 'visual', 'wam_ended']

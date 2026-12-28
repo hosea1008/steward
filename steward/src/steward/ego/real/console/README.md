@@ -27,7 +27,7 @@
 - 从发送指令到本轮结束或停止，分别保存 `turn-0001_head.mp4`、`turn-0001_left_wrist.mp4` 和 `turn-0001_right_wrist.mp4`。已配置 `third_camera` 时同时保存 `turn-0001_third.mp4`。没有调用 WAM 的轮次也录制全程视频。JSON 顶层的 `cameras` 按相机记录文件名、帧数、丢帧数和相对本轮开始的首末帧时间（毫秒）。
 - JSON 的 `wam` 按次记录同步 `wam_operate` 和异步 `wam_start` 的操作 ID、任务名、提示词、执行结果和起止时间。同一提示词的重试各有一条记录。任务名优先从 `factory-wam-operation` 的预设表匹配，未匹配时使用提示词。`start_ms` 和 `end_ms` 使用全程录像的单调时钟，单位为毫秒。
 - 按 `wam[i].cameras[cam].source_file` 打开本轮全程视频，按显示顺序从第 `start_frame` 帧（从 0 开始）连续读取 `frames` 帧。`first_ms`、`last_ms` 是这段画面在全程视频中的首末帧时间戳。若启动前 250 毫秒内有空闲时的有效画面，片段包含最近一帧。没有可用画面时记录错误。缺失的帧无法恢复。
-- 三路机载录像复用在线 JPEG 快照，每路约 10 帧/秒。第三人称录像仅在本轮开启录制时连接 MJPEG，按源帧接收时间编码，C920 当前为 1280×720、约 30 帧/秒。各路共用本轮时钟，无法保证曝光同步。第三人称断流时独立重连，JSON 的 `stream_interruptions` 和 `stream_error` 记录中断次数与最近一次错误，其他相机继续录制。视频编码在独立线程运行，队列满时丢帧并计数。无法启动录制时不发送该轮指令。运行中缺失相机或编码失败时保留其余记录，界面和 `recording_errors` 报告异常。强制杀进程可能丢失尚未写完的本轮记录。
+- 三路机载录像复用在线 JPEG 快照，每路约 10 帧/秒。第三人称 C920 当前输出 1280×720、约 30 帧/秒。配置 `rtsp_url` 后，本轮从首个关键帧开始将低延迟、无 B 帧的 H.264 视频包直接转封装为 MP4，按包接收时刻写入时间戳。重连后从新关键帧继续，保留中断时间。编码参数变化时停止写入并报告。JSON 的 `cameras.third.remux` 标记直接转封装。未配置 RTSP 时沿用 MJPEG 录像。各路共用本轮时钟，无法保证曝光同步。第三人称断流时独立重连，JSON 的 `stream_interruptions` 和 `stream_error` 记录中断次数与最近一次错误，其他相机继续录制。视频编码在独立线程运行，队列满时丢帧并计数。无法启动录制时不发送该轮指令。运行中缺失相机或编码失败时保留其余记录，界面和 `recording_errors` 报告异常。强制杀进程可能丢失尚未写完的本轮记录。
 
 操作员对话顶部的“思考”下拉框控制主 Agent 的 DeepSeek Flash 推理档位，可选关闭、低、高、最高。加载真机配置时默认选低（`low`）。空闲时切换，下一轮生效，刷新页面或新建会话保留当前连接的选择。主 Agent 自己看图时也使用该档位。独立 DeepSeek 视觉分析请求始终关闭思考。
 
@@ -154,7 +154,7 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 [chat.py](chat.py) 复用 `world.chat.HarnessChat`，只注册真机 robot 会话，使用独立 home 中的 `ego-real` profile 并叠加原生 motion 工具插件。原有工位 WAM profile 保持独立。工具由 [motion.ts](../../../../../dsh/packages/dsh-tool-ego-real/src/motion.ts) 注册；[motion.py](../motion.py) 在本机私有 HTTP 服务中校验参数、控制运动互斥并处理取消；[drivers](../drivers) 保存已抽取的协议实现。UI 不直接发送设备协议。
 
-可选的 `third_camera` 配置第三人称相机。填写 `name`、`status_url`、`stream_url`、`snapshot_url` 和名义帧率 `fps`。加载后，“设备与接口”根据独立状态接口的 `running`、`topics.third` 和 `age_ms` 显示在线情况。“实时画面”和“快照”在新标签页直接打开相机地址，浏览器需能访问相机所在网络。流服务需提供带 `Content-Length` 的 MJPEG 分帧。第三人称相机只用于操作员查看和录制，不进入 Agent 视觉缓存或 WAM 输入。
+可选的 `third_camera` 配置第三人称相机。填写 `name`、`status_url`、`stream_url`、`snapshot_url` 和名义帧率 `fps`。加载后，“设备与接口”根据独立状态接口的 `running`、`topics.third` 和 `age_ms` 显示在线情况。可选的 `preview_url` 指定“实时画面”打开的 HTTP(S) 预览页，省略时使用 `stream_url`。快照仍指向 `snapshot_url`。仅 `rtsp_url` 接受 RTSP 地址。加载带 Agent 的配置时建立单路 RTSP/TCP 连接，断开配置时释放。接收线程持续解码，空闲时不缓存图像，仅在开启录制的轮次写入硬盘。第三人称相机以 `third` 供 Agent 按需观察，不改变 WAM 客户端的输入。
 
 机载相机从 `snapshot_url` 按 `refresh_fps` 采样 JPEG，结合 `camera_status_url` 中 `topics[status_key]` 判断画面是否有效。上游离线或超时显示遮罩，不显示假实时图。`stream_url` 保留原始合并 MJPEG 入口。日志和网页展示缓存有界；DSH 会话记录保存在所选 home，后续消息延续同一会话，断开配置后建立新会话。
 
@@ -201,7 +201,9 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 - `monitor_status` 返回近期事件、策略、观察错误、夹爪和操作进度。`monitor_wait` 等待事件、结束或超时，等待期间无需轮询模型。传入 `cameras` 可在返回事件时一并查看画面。相机不可用时仍返回事件和 `observation_error`。等待结果用 `monitor_active` 标记策略是否开启，省略完整策略、空的近期记录、空的夹爪和观察错误字段及重复标识。用事件 `id` 回看，用 `operation.operation_id` 继续等待。完整策略和事件见 `monitor_status`，完整姿态标定和阈值见 `observe_robot`。
 - `monitor_wait` 同时指定 WAM 操作 ID 和 `head` 时，从首次夹爪变化起和操作结束时，自动附带最多 3 张头部历史帧。夹爪监控关闭或不可用时从首次等待起采样。范围从本次 WAM 开始或上一回成功取头图起，最多最近 8 秒。取靠近起点、中央和末尾的帧，跳过缺失、冻结和重复图像。先按时间返回历史帧，再返回当前所选相机和可选骨架。按 `frames` 的顺序、`kind`、`received_at` 和 `age_s` 区分各帧。历史帧不参与当前姿态的时间差计算。抽帧无法保证捕获所有瞬间。
 - `observe_robot` 和 `analyze_scene` 默认读取最新画面。相机 ID 用逗号分隔，例如 `head,right_wrist`。传 `lookback_s=29` 回看 29 秒前的画面，或传本轮的 `event_id` 和 `offset_s=-10` 回看事件前 10 秒。两种方式互斥。`lookback_s` 允许 0–120 秒，`offset_s` 允许 −120 至 +5 秒，默认 0。目标时刻须已到达并在最近 120 秒内。
-- 每路机载相机从连接后开始在内存中缓存最近 120 秒的 JPEG，独立于录制开关。断开或重启后重新积累。按主机接收时刻选择离目标时间 0.5 秒以内的帧，各路接收时间差最多 0.35 秒。超出缓存或缺帧会返回该路的缓存范围。相机离线、画面过期、重复帧持续超过配置时限或时间差过大会拒绝观测。快照接口没有曝光时间，无法证明传感器同步。
+- 外部机位 `third` 仅在同一会话内固定。Agent 在任务期间按 `refresh_fps`（默认 10 Hz）从与录像共用的 RTSP 连接采样最新解码帧，缓存最多 120 秒。连续 0.5 秒没有新鲜样本时用 JPEG 快照补充观测。快照不填补 MP4 中的断流间隔。未配置 RTSP 时，录制期间复用 MJPEG，其他任务读取快照。新建会话会清空第三人称缓存。只有选中该视角时才向模型发送画面。疑似滑脱、落点不明或大件被箱沿托住时，可用 `observe_robot(cameras="third", lookback_s=1)` 回看，或在一次 `monitor_wait` 中选 `head,right_wrist,third`。两个工具混合取图时，若外部画面不可用而机载画面可用，会保留机载画面并附 `observation_error`。辅助分析要求所选画面全部可用。
+- `third` 的 `received_at` 是接收时间，`age_s` 包含预估延迟 `estimated_delay_s`。快照以请求发出为参考，RTSP 使用 H.264 SEI 中的 `steward-frame-id`，MJPEG 使用 `X-Frame-Id`，结合最近状态中的帧号、帧率、帧龄估算，缺少时以接收时间为准。估算超过 0.5 秒的画面仅供回看，无法保证捕捉到全部掉落瞬间。录像仍按接收时间编码。
+- 每路机载相机从连接后开始在内存中缓存最近 120 秒的 JPEG，独立于录制开关。断开或重启后重新积累。按主机接收时刻选择离目标时间 0.5 秒以内的帧，各路用于对齐的时间差最多 0.35 秒。超出缓存或缺帧会返回该路的缓存范围。相机离线、画面过期、重复帧持续超过配置时限或时间差过大会拒绝观测。快照接口没有曝光时间，无法证明传感器同步。
 - `analyze_scene` 向指定的视觉后端请求一次独立观察。只有同时设置 `STEWARD_LOCAL_VLM_BASE_URL` 和 `STEWARD_LOCAL_VLM_MODEL`，`monitor_manage` 和 `analyze_scene` 才向 Agent 提供 `local` 选项。配置齐全不保证服务在线。密钥可放入 `STEWARD_LOCAL_VLM_KEY`。本地服务需兼容 OpenAI Chat Completions，支持 JPEG 数据 URL，并返回含 `status`（normal、attention 或 unknown）和 `evidence` 的 JSON 对象。未配置时不会自动转发到其他服务。
 
 默认 `events` 模式仅检测事件。WAM 只通过双臂 CAN 实测开度变化触发夹爪事件，标注 measured。默认阈值为 3 毫米，同一方向连续变化合并。默认 WAM 执行时每 4 秒触发检查，其他阶段每 15 秒检查，连续 20 秒无新 chunk 或夹爪变化触发提醒。选用 local 或 deepseek 时按间隔进行后台视觉判断，前次请求未结束时跳过新采样。DEBUG 和 PROGRESS 不唤醒模型。ATTENTION 默认唤醒，可用 `wake_attention=false` 关闭。DECISION_REQUIRED 和 CRITICAL 始终唤醒等待。同步导航等工具仍需等调用返回才能处理已收集的事件。

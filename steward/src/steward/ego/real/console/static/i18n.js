@@ -52,7 +52,7 @@ export const zh = Object.freeze({
   monitor_manage: '任务监控', monitor_manageDetail: '启动、更新或停止当前任务的被动监控。',
   monitor_wait: '等待监控事件', monitor_waitDetail: '等待事件、WAM 结束或超时。指定操作 ID 和头部相机时，抓取和结束阶段可附带最多 3 张头部历史画面。等待期间动作继续。',
   monitor_status: '监控状态', monitor_statusDetail: '查看夹爪、近期事件和操作进度。',
-  observe_robot: '查看现场', observe_robotDetail: '查看实时或最近 120 秒的相机画面，支持按事件或距当前秒数回看。可附带近期双臂状态和骨架图。',
+  observe_robot: '查看现场', observe_robotDetail: '查看机载或第三人称画面，支持按事件或距当前秒数回看最近 120 秒。可附带近期双臂状态和骨架图。',
   analyze_scene: '分析画面', analyze_sceneDetail: '请求辅助视觉模型分析实时或最近 120 秒的相机画面。',
   wam_start: '启动 WAM', wam_startDetail: '启动推理客户端异步执行，返回操作编号。',
   wam_status: 'WAM 进度', wam_statusDetail: '读取当前操作的进度与结束原因。',

@@ -61,9 +61,10 @@ function drawDevices(s) {
     head.append(el('span', `pill ${['available','reachable','online'].includes(row.status) ? 'good' : row.status === 'unavailable' ? 'bad' : ''}`, t(row.status)));
     const detail = el('div', 'device-detail', row.detail);
     if (row.id === 'third' && s.config?.third_camera) {
-      for (const [key, label] of [['stream_url', 'thirdStream'], ['snapshot_url', 'thirdSnapshot']]) {
+      const camera = s.config.third_camera;
+      for (const [url, label] of [[camera.preview_url ?? camera.stream_url, 'thirdStream'], [camera.snapshot_url, 'thirdSnapshot']]) {
         const link = el('a', 'camera-link', t(label));
-        link.href = s.config.third_camera[key];
+        link.href = url;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         detail.append(link);

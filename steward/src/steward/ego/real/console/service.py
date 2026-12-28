@@ -12,6 +12,7 @@ import time
 from steward.net import HttpError
 from ..drivers import materials
 from .adapters import BOOT_ADAPTERS, arm_device, fetch, read_json
+from .third_camera import ThirdCamera
 
 
 HEARTBEAT_TIMEOUT_S = 5.0
@@ -88,7 +89,7 @@ class Console:
                 self.devices = devices
                 if 'third_camera' in config:
                     third = config['third_camera']
-                    self.devices.append(dict(id='third', name=third['name'], address=third['stream_url'],
+                    self.devices.append(dict(id='third', name=third['name'], address=third.get('rtsp_url', third['stream_url']),
                                              status='unknown', detail='正在检查第三人称画面'))
                     reader = threading.Thread(target=self._third_health, args=(config,),
                                               name='real-third-health', daemon=True)
@@ -103,6 +104,17 @@ class Console:
                     reader.start()
                 if self.agent_factory:
                     self.agent = self.agent_factory(config, self.emit)
+                    if 'third_camera' in config and hasattr(self.agent, 'frames'):
+                        rtsp = None
+                        if third.get('rtsp_url'):
+                            rtsp = ThirdCamera(third['rtsp_url'], self.agent.motion, self.cancel, self.emit)
+                            reader = threading.Thread(target=rtsp.run, name='real-third-rtsp', daemon=True)
+                            self.readers.append(reader)
+                            reader.start()
+                        reader = threading.Thread(target=self._third_snapshots, args=(self.agent, rtsp),
+                                                  name='real-third-snapshots', daemon=True)
+                        self.readers.append(reader)
+                        reader.start()
                 for camera in config['cameras']:
                     reader = threading.Thread(target=self._camera, args=(camera,),
                                               name='real-camera-' + camera['id'], daemon=True)
@@ -147,8 +159,54 @@ class Console:
                 status, detail = 'online', f"{data['width']}×{data['height']} · {data['fps']} FPS"
             except Exception as exc:
                 status, detail = 'unavailable', str(exc)
+            with self.lock:
+                if self.agent and hasattr(self.agent, 'frames'):
+                    self.agent.frames.update_health({'third': status == 'online'},
+                                                    third_status=data if status == 'online' else None)
             self._device_health('third', status, detail)
             self.cancel.wait(config['health_interval_s'])
+
+    def _third_snapshots(self, agent, rtsp=None):
+        """Sample the latest decode at refresh_fps. Keep HTTP fallback off the receiver thread."""
+        camera = self.config['third_camera']
+        period = 1 / self.config['refresh_fps']
+        motion = agent.motion
+        failure = None
+        last_sample = time.monotonic() if rtsp else 0.
+        while not self.cancel.is_set():
+            started = time.monotonic()
+            task = motion.task
+            recorder = motion.wam_recorder
+            if task is None:
+                last_sample = started if rtsp else 0.
+            elif rtsp:
+                try:
+                    sample = rtsp.sample(task)
+                    if sample:
+                        jpeg, sequence, received = sample
+                        with motion.lock:
+                            if motion.task is task and not self.cancel.is_set():
+                                if agent.frames.received('third', jpeg, sequence=sequence, received_at=received):
+                                    last_sample = started
+                                    failure = None
+                except Exception as exc:
+                    if failure != str(exc):
+                        self.emit('WARNING', 'third', '第三人称采样失败，将尝试快照', {'error': str(exc)})
+                        failure = str(exc)
+            else:
+                last_sample = recorder.last_third_sample if recorder else 0.
+            if task is not None and started - last_sample > .5:
+                try:
+                    jpeg = self._snapshot(camera, self.config['request_timeout_s'])
+                    with motion.lock:
+                        if motion.task is task and not self.cancel.is_set():
+                            agent.frames.received('third', jpeg, requested_at=started)
+                    failure = None
+                except Exception as exc:
+                    if failure != str(exc):
+                        self.emit('WARNING', 'third', '第三人称快照读取失败', {'error': str(exc)})
+                        failure = str(exc)
+            self.cancel.wait(max(.01, period - (time.monotonic() - started)))
 
     def _materials_health(self, config):
         """Poll both warehouse endpoints independently so timeouts cannot age camera health."""
@@ -199,6 +257,13 @@ class Console:
                       'ER 状态已读取' if runtime else 'ER 不可达；控制台画面仍可使用',
                       runtime if runtime else {'error': runtime_error})
 
+    @staticmethod
+    def _snapshot(camera, timeout):
+        data, media = fetch(camera['snapshot_url'], timeout)
+        if media != 'image/jpeg' or not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9'):
+            raise ValueError('快照接口未返回完整 JPEG 图像')
+        return data
+
     def _camera(self, camera):
         failure = None
         timeout = self.config['request_timeout_s']
@@ -206,9 +271,7 @@ class Console:
         while not self.cancel.is_set():
             started = time.monotonic()
             try:
-                data, media = fetch(camera['snapshot_url'], timeout)
-                if media != 'image/jpeg' or not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9'):
-                    raise ValueError('快照接口未返回完整 JPEG 图像')
+                data = self._snapshot(camera, timeout)
                 with self.lock:
                     first = camera['id'] not in self.frames
                     turn = None

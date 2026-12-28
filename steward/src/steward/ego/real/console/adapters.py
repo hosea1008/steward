@@ -22,7 +22,7 @@ def fetch(url: str, timeout: float, limit: int = 4_000_000) -> tuple[bytes, str]
 
 
 def mjpeg_frames(url, timeout, stop):
-    """Read length-delimited camera JPEGs, bounding each part and closing on cancellation."""
+    """Yield bounded JPEGs and their optional source sequence numbers."""
     with build_opener(ProxyHandler({})).open(url, timeout=timeout) as response:
         boundary = response.headers.get_boundary()
         if response.headers.get_content_type() != 'multipart/x-mixed-replace' or not boundary:
@@ -48,7 +48,8 @@ def mjpeg_frames(url, timeout, stop):
             frame_id = headers.get('X-Frame-Id')
             if frame_id is None or frame_id != previous:
                 last_frame = time.monotonic()
-                yield data
+                sequence = int(frame_id) if frame_id and len(frame_id) <= 19 and frame_id.isdecimal() else None
+                yield data, sequence
             previous = frame_id
 
 

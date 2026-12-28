@@ -69,6 +69,10 @@ def validate(value: dict) -> dict:
         _text(third.get('name'), 'third_camera.name')
         for field in ('stream_url', 'snapshot_url', 'status_url'):
             _url(third.get(field), f'third_camera.{field}')
+        if 'rtsp_url' in third:
+            _url(third['rtsp_url'], 'third_camera.rtsp_url', ('rtsp',))
+        if 'preview_url' in third:
+            _url(third['preview_url'], 'third_camera.preview_url')
         if type(third.get('fps')) is not int or not 1 <= third['fps'] <= 60:
             raise ValueError('third_camera.fps 必须为 1–60 的整数')
     if "arm_pose" in value:

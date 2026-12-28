@@ -58,9 +58,9 @@ test('console native calls carry tool descriptions and the saved context on ever
             ...[3.5, 2, .5].map(age_s => ({camera: 'head', kind: 'history', age_s, jpeg: frame})),
             {camera: 'head', kind: 'current', frame_id: 'test-frame', jpeg: frame},
             {camera: 'left_wrist', kind: 'current', jpeg: frame}, {camera: 'right_wrist', kind: 'current', jpeg: frame},
-            {camera: 'arm_skeleton', kind: 'estimated_geometry', jpeg: frame}], arm_state: {tcp_spacing_mm: 612}}
+            {camera: 'third', kind: 'current', jpeg: frame}, {camera: 'arm_skeleton', kind: 'estimated_geometry', jpeg: frame}], arm_state: {tcp_spacing_mm: 612}}
         : body.tool === 'observe_robot' && body.arguments.include_arm_render
-          ? {frames: ['head', 'left_wrist', 'right_wrist', 'arm_skeleton'].map(camera => ({camera, jpeg}))}
+          ? {frames: ['head', 'left_wrist', 'right_wrist', 'third', 'arm_skeleton'].map(camera => ({camera, jpeg}))}
         : body.tool === 'observe_robot' ? {arm_state: {frame: 'lift_mount_midpoint', arms: {left: {gripper_mm: 61}}}}
         : body.tool === 'wam_start' ? {operation_id: '0123456789abcdef0123', state: 'running'}
         : body.tool === 'run_composite_skill' && body.arguments.name === 'move_to_target' ? {state: 'succeeded', name: 'move_to_target'}
@@ -106,6 +106,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       }
       const system = request.messages.filter(m => ['system', 'developer'].includes(m.role)).map(m => m.content).join('\n')
       assert.doesNotMatch(system, /run_code|编写可复用/)
+      assert.match(system, /第三人称相机 third.*机位仅在本会话内固定/)
       assert.match(system, /不例行追问现场安全/)
       assert.match(system, /执行中不询问/)
       assert.match(system, /操作员下达指令后不会再回复/)
@@ -179,12 +180,12 @@ test('console native calls carry tool descriptions and the saved context on ever
       calls[17] = { name: 'monitor_capabilities', arguments: {} }
       calls[18] = { name: 'monitor_manage', arguments: {action: 'start', goal: '识别模拟物料'} }
       calls[19] = { name: 'wam_start', arguments: {prompt: 'fixture', max_chunks: 2} }
-      calls[20] = { name: 'monitor_wait', arguments: {cameras: 'head,left_wrist,right_wrist', include_arm_state: true, include_arm_render: true, operation_id: '0123456789abcdef0123'} }
+      calls[20] = { name: 'monitor_wait', arguments: {cameras: 'head,left_wrist,right_wrist,third', include_arm_state: true, include_arm_render: true, operation_id: '0123456789abcdef0123'} }
       calls[21] = calls[22] = calls[20]
       calls[23] = { name: 'wam_finish', arguments: {operation_id: '0123456789abcdef0123'} }
       calls[24] = { name: 'observe_robot', arguments: {include_arm_state: true} }
       calls[25] = { name: 'wam_status', arguments: {operation_id: '0123456789abcdef0123'} }
-      calls[26] = { name: 'observe_robot', arguments: {cameras: 'head,left_wrist,right_wrist', lookback_s: 2, include_arm_render: true} }
+      calls[26] = { name: 'observe_robot', arguments: {cameras: 'head,left_wrist,right_wrist,third', lookback_s: 2, include_arm_render: true} }
       calls[27] = { name: 'get_lift_state', arguments: {} }
       calls[28] = calls[29] = calls[27]
       calls[30] = { name: 'skill', arguments: {name: 'composite-skills'} }
@@ -216,7 +217,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       }
       if (step === 27) {
         const raw = JSON.stringify(request.messages)
-        assert.match(raw, /right_wrist/)
+        assert.match(raw, /right_wrist.*third.*arm_skeleton/)
         assert.ok((raw.match(/data:image\/jpeg;base64,/g) ?? []).length >= 4)
       }
       if (step === 23 || step === 25) {
@@ -226,11 +227,11 @@ test('console native calls carry tool descriptions and the saved context on ever
         assert.match(raw, /history.*age_s.*3\.5.*history.*age_s.*2.*history.*age_s.*0\.5.*current.*test-frame/)
         assert.doesNotMatch(raw, /repeating the exact same tool call/)
         assert.match(raw, /image omitted to fit request image limits/)
-        assert.equal(raw.split(cameraFrame(1)).length - 1, 2)
-        assert.equal(raw.split(cameraFrame(2)).length - 1, 7)
-        assert.equal(raw.split(cameraFrame(3)).length - 1, 7)
+        assert.equal(raw.split(cameraFrame(1)).length - 1, 0)
+        assert.equal(raw.split(cameraFrame(2)).length - 1, 8)
+        assert.equal(raw.split(cameraFrame(3)).length - 1, 8)
         assert.equal((raw.match(/data:image\/jpeg;base64,/g) ?? []).length, 16)
-        assert.match(raw, /arm_skeleton/)
+        assert.match(raw, /third.*arm_skeleton/)
         assert.match(raw, /tcp_spacing_mm/)
         assert.match(raw, /right_arm_retracted_down.*DECISION_REQUIRED.*forward_mm.*177/)
         if (step === 25) assert.match(raw, /lift_mount_midpoint/)

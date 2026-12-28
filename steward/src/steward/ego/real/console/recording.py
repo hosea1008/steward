@@ -17,6 +17,7 @@ from steward.net import HttpError
 from ..token_usage import TokenUsage
 from .adapters import mjpeg_frames
 from .recording_markdown import render_turn
+from .third_camera import PacketVideo
 
 
 def _name(text):
@@ -104,7 +105,7 @@ class _Video:
 class Turn:
     """One accepted instruction. Frame capacity is bounded independently of WAM start/stop events."""
 
-    def __init__(self, folder, number, config, skills, before, poses=None):
+    def __init__(self, folder, number, config, skills, before, poses=None, frames=None):
         self.path = folder / f'turn-{number:04d}.json'
         self.before = before
         self.names = {}
@@ -127,17 +128,22 @@ class Turn:
         self.pose_samples = []
         third = config.get('third_camera')
         rates = {c['id']: round(config.get('refresh_fps', 10)) for c in config.get('cameras', [])}
-        if third:
+        if third and not third.get('rtsp_url'):
             rates['third'] = third['fps']
-        self.cameras = list(rates)
         self.videos = {cam: _Video(folder / f'{self.path.stem}_{cam}.mp4', rate, dict(frames=0, dropped=0))
                        for cam, rate in rates.items()}
+        self.rtsp = None
+        if third and third.get('rtsp_url'):
+            self.rtsp = PacketVideo(folder / f'{self.path.stem}_third.mp4', third['fps'], self.started)
+            self.videos['third'] = self.rtsp
+        self.cameras = list(self.videos)
         self.events = queue.SimpleQueue()
-        self.capacity = dict.fromkeys(self.cameras, threading.BoundedSemaphore(90))
-        if third:
+        self.capacity = dict.fromkeys(rates, threading.BoundedSemaphore(90))
+        if third and not self.rtsp:
             # A burst on the remote stream must not consume the onboard queue's slots.
             self.capacity['third'] = threading.BoundedSemaphore(third['fps'])
         self.third_stop = threading.Event()
+        self.last_third_sample = self.started
         self.third_reader = None
         self.writer = threading.Thread(target=self._write_video, name='console-recording', daemon=True)
         self.writer.start()
@@ -148,9 +154,10 @@ class Turn:
                 self.events.put(None)
                 self.writer.join()
                 raise
-        if third:
+        if third and not self.rtsp:
             self.third_reader = threading.Thread(target=self._record_third,
-                                                 args=(third['stream_url'], config['request_timeout_s']),
+                                                 args=(third['stream_url'], config['request_timeout_s'],
+                                                       frames, 1 / config.get('refresh_fps', 10)),
                                                  name='console-recording-third', daemon=True)
             try:
                 self.third_reader.start()
@@ -174,13 +181,19 @@ class Turn:
         else:
             self.errors.append('主 Agent 推理时间事件不匹配，请核对录制时间轴。')
 
-    def _record_third(self, url, timeout):
-        """Keep the external feed out of the robot frame cache and the WAM inputs."""
+    def _record_third(self, url, timeout, frames, period):
+        """Record at source rate, sharing only sampled external frames with the observer."""
         meta = self.videos['third'].meta
+        next_sample = 0.
         while not self.third_stop.is_set():
             try:
-                for jpeg in mjpeg_frames(url, timeout, self.third_stop):
+                for jpeg, sequence in mjpeg_frames(url, timeout, self.third_stop):
                     self.frame('third', jpeg)
+                    now = time.monotonic()
+                    if frames is not None and now >= next_sample:
+                        if frames.received('third', jpeg, sequence=sequence):
+                            self.last_third_sample = now
+                        next_sample = now + period
             except Exception as exc:
                 if self.third_stop.is_set():
                     return
@@ -279,6 +292,8 @@ class Turn:
                 video.meta['error'] = str(exc)
             self._report('全程', cam, video.meta)
             for op in self.operations:
+                if video is self.rtsp:
+                    video.index(op)
                 segment = op['cameras'][cam]
                 if segment['frames'] and 'file' in video.meta:
                     segment['source_file'] = video.meta['file']
@@ -375,7 +390,8 @@ class Recorder:
                 baseline['main'] = None
                 self.thinking.attach(dict(sessionId=session_id, messages=[], token_usage=baseline), {})
             folder = _folder(self.root, text, requested_at)
-            self.turn = Turn(folder, self.number + 1, self.config, self.skills, baseline, self.motion.poses)
+            self.turn = Turn(folder, self.number + 1, self.config, self.skills, baseline, self.motion.poses,
+                             self.motion.frames if 'third_camera' in self.config else None)
         except Exception as exc:
             self.status = dict(active=False, error=f'录制未启动。{exc}')
             raise HttpError(503, f'无法开始录制，本轮未发送。请检查录制目录和 PyAV 依赖。{exc}') from exc
