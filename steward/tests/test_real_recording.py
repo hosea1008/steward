@@ -4,12 +4,13 @@ import json
 import re
 import threading
 import time
-from urllib.parse import quote
+from types import SimpleNamespace
 
 from PIL import Image
 import pytest
 import zstandard
 
+from steward.ego.real.arm_pose import PoseStream
 from steward.ego.real.console.chat import ConsoleAgent
 from steward.ego.real.console.config import DEFAULT_CONFIG_DIR, load_configs
 from steward.ego.real.console import recording
@@ -23,6 +24,7 @@ from steward.world.chat import HarnessChat
 def console(tmp_path, monkeypatch):
     cfg = load_configs(DEFAULT_CONFIG_DIR)['agilex-cobot-magic']
     cfg.pop('arm_pose', None)
+    cfg.pop('third_camera', None)
     c = Console({cfg['id']: cfg})
     c.phase, c.config = 'connected', cfg
     c.agent = ConsoleAgent(cfg, c.emit, tmp_path, tmp_path/'none.env', motion_enabled=False)
@@ -81,9 +83,116 @@ def wait_idle(agent):
 
 def turn_folder(tmp_path, title, number=1):
     folder, = (tmp_path/'recordings').glob(f'*/turn-{number:04d}.json')
-    assert re.fullmatch(re.escape(title) + r'_\d{8}-\d{6}-\d{6}', folder.parent.name)
+    assert re.fullmatch(r'\d{8}-\d{6}-\d{6}_' + re.escape(title), folder.parent.name)
     assert folder.with_suffix('.md').is_file()
     return folder.parent
+
+
+def test_recording_shares_pose_clock_and_preserves_interrupted_requests(console, tmp_path, monkeypatch):
+    cfg = load_configs(DEFAULT_CONFIG_DIR)['agilex-cobot-magic']
+    poses = PoseStream(cfg)
+    agent = console.agent
+    agent.motion.poses = poses
+    agent.chat.recorder.config['cameras'] = []
+
+    def sample(stamp):
+        poses.append(dict(left=([0]*6, 42), right=([0, 70, -80, 0, 0, 0], 20)), stamp-1_000_000, stamp)
+
+    def work():
+        turn = agent.chat.recorder.turn
+        base = round(turn.timeline_start * 1000)
+        sample((base-100)*1_000_000)
+        sample(time.time_ns())
+        for attempt, status, offset in [(1, 'start', 5), (1, 'error', 8), (2, 'start', 11)]:
+            event = dict(type='steward_inference', attempt=attempt, status=status, time_ms=base+offset)
+            agent.chat._ingest(agent.chat.agents['robot'], json.dumps(event), None)
+
+    fake_dsh(tmp_path, monkeypatch, agent, work)
+    try:
+        agent.send('姿态测试', record=True)
+        wait_idle(agent)
+        assert poses.recording is None
+        data = json.loads((turn_folder(tmp_path, '姿态测试')/'turn-0001.json').read_text())
+        assert data['arm_pose']['geometry'] == cfg['arm_pose']
+        row, = data['arm_pose']['samples']
+        assert row['at_ms'] >= 0
+        assert row['left'] == dict(joints_deg=[0]*6, gripper_mm=42)
+        assert row['right'] == dict(joints_deg=[0, 70, -80, 0, 0, 0], gripper_mm=20)
+        failed, interrupted = data['main_inferences']
+        assert (failed['status'], failed['start_ms'], failed['end_ms']) == ('error', 5, 8)
+        assert interrupted['status'] == 'incomplete' and interrupted['start_ms'] == 11
+        assert interrupted['end_ms'] is interrupted['ended_at'] is None
+        assert not data['recording_errors']
+        agent.chat.recorder.start('撤销', None)
+        agent.chat.recorder.abort()
+        assert poses.recording is None
+    finally:
+        agent.motion.poses = None
+
+
+def test_third_camera_records_only_opted_in_turn_and_recovers_after_disconnect(console, tmp_path, monkeypatch):
+    av = pytest.importorskip('av')
+    agent = console.agent
+    cfg = load_configs(DEFAULT_CONFIG_DIR)['agilex-cobot-magic']
+    agent.chat.recorder.config['third_camera'] = cfg['third_camera']
+    attempts, turns = [], []
+    got_frame = threading.Event()
+    in_wam = threading.Event()
+    got_wam = threading.Event()
+
+    def stream(url, timeout, stop):
+        attempts.append(url)
+        if len(attempts) == 1:
+            raise OSError('模拟断流')
+        yield jpeg('red')
+        got_frame.set()
+        assert in_wam.wait(2)
+        yield jpeg('blue')
+        got_wam.set()
+        assert stop.wait(2)
+
+    def work():
+        turn = agent.motion.wam_recorder
+        if not turn:
+            return
+        turns.append(turn)
+        assert got_frame.wait(3)
+        turn.wam_started('抓取', 'operation')
+        in_wam.set()
+        for camera in cfg['cameras']:
+            turn.frame(camera['id'], jpeg())
+        assert got_wam.wait(2)
+        turn.wam_ended({'state': 'succeeded'})
+
+    monkeypatch.setattr(recording, 'mjpeg_frames', stream)
+    fake_dsh(tmp_path, monkeypatch, agent, work)
+    agent.send('不录制', record=False)
+    wait_idle(agent)
+    assert not attempts
+    agent.send('四路录像', record=True)
+    wait_idle(agent)
+    turn, = turns
+    assert not turn.third_reader.is_alive() and not turn.writer.is_alive()
+    assert attempts == [cfg['third_camera']['stream_url']]*2
+    info = json.loads(turn.path.read_text())
+    assert len(list(turn.path.parent.glob('*.mp4'))) == 4
+    third = info['cameras']['third']
+    assert third['frames'] == 2 and third['stream_interruptions'] == 1
+    assert any('模拟断流' in error for error in info['recording_errors'])
+    assert info['wam'][0]['cameras']['third']['last_ms'] == third['last_ms']
+    assert 'turn-0002_third.mp4#t=' in turn.path.with_suffix('.md').read_text()
+    with av.open(str(turn.path.parent/third['file'])) as clip:
+        frames = list(clip.decode(video=0))
+        assert len(frames) == 2 and frames[1].to_image().getpixel((0, 0))[2] > 240
+    assert not agent.motion.fault
+
+
+def test_recording_folders_sort_by_time_and_keep_collision_suffix_after_title(tmp_path):
+    first = recording._folder(tmp_path, 'Z\n详情', 100)
+    duplicate = recording._folder(tmp_path, 'Z', 100)
+    later = recording._folder(tmp_path, 'A', 101)
+    assert duplicate.name == first.name + ' (2)'
+    assert sorted(tmp_path.iterdir()) == [first, duplicate, later]
 
 
 def test_http_opt_in_full_transcript_costs_and_turn_folders(console, tmp_path, monkeypatch):
@@ -194,8 +303,8 @@ def test_all_three_full_videos_span_two_independent_wam_attempts(console, tmp_pa
     data = json.loads((folder/'turn-0001.json').read_text())
     md = (folder/'turn-0001.md').read_text()
     assert not data['recording_errors']
-    assert len(list(folder.glob('*.mp4'))) == 9
-    assert len(list(folder.iterdir())) == 11
+    assert len(list(folder.glob('*.mp4'))) == 3
+    assert len(list(folder.iterdir())) == 5
     assert md.count('](./') == 10
     assert set(data['cameras']) == {'head', 'left_wrist', 'right_wrist'}
     for cam, video in data['cameras'].items():
@@ -210,18 +319,48 @@ def test_all_three_full_videos_span_two_independent_wam_attempts(console, tmp_pa
     assert [op['operation_id'] for op in data['wam']] == ids
     for index, op in enumerate(data['wam']):
         assert op['started_at'] < op['ended_at'] and op['result']['state'] == 'succeeded'
+        assert op['task'] == name and 0 <= op['start_ms'] <= op['end_ms']
+        assert f"全程录像位置 · {op['start_ms']/1000:.3f}–{op['end_ms']/1000:.3f} 秒" in md
         assert set(op['cameras']) == {'head', 'left_wrist', 'right_wrist'}
         for cam, video in op['cameras'].items():
-            assert f"](./{quote(video['file'])})" in md
-            extra = '_2' if same_stamp and index else ''
-            assert re.fullmatch(re.escape(name)+r'_\d{8}-\d{6}-\d{6}'+extra+'_'+cam+r'\.mp4', video['file'])
-            with av.open(str(folder/video['file'])) as clip:
-                frames = list(clip.decode(video=0))
-                # A fresh cached snapshot may seed a clip but must not duplicate the turn frame.
+            assert 'file' not in video and video['source_file'] == data['cameras'][cam]['file']
+            assert f"](./{video['source_file']}#t={video['first_ms']/1000:.3f},{(video['last_ms']+1)/1000:.3f})" in md
+            with av.open(str(folder/video['source_file'])) as clip:
+                first = video['start_frame']
+                frames = list(clip.decode(video=0))[first:first + video['frames']]
+                assert first + video['frames'] == (index + 1) * 4
                 assert len(frames) == video['frames'] and len(frames) in (3, 4)
-                assert frames[0].time < frames[-1].time
+                assert round(frames[0].time * 1000) == video['first_ms']
+                assert round(frames[-1].time * 1000) == video['last_ms']
                 for frame in frames[-3:]:
                     assert frame.to_image().getpixel((0, 0))[index * 2] > 240
+
+
+def test_wam_frame_ranges_ignore_invalid_frames_and_do_not_reuse_previous_attempt(tmp_path, monkeypatch):
+    now = 0
+    monkeypatch.setattr(recording, 'time', SimpleNamespace(monotonic=lambda: now, time=time.time))
+    turn = recording.Turn(tmp_path, 1, {'cameras': [{'id': 'head'}]}, SimpleNamespace(entries={}), {})
+    try:
+        turn.frame('head', jpeg())
+        now = .5  # Outside the leading snapshot window.
+        turn.wam_started('pick', 'a')
+        turn.frame('head', b'invalid')
+        now = .6
+        turn.frame('head', jpeg('red'))
+        turn.wam_ended({'state': 'succeeded'})
+        now = .65
+        turn.wam_started('pick', 'b')
+        now = .7
+        turn.frame('head', jpeg('blue'))
+    finally:
+        turn.close_videos()
+    first, second = [op['cameras']['head'] for op in turn.operations]
+    assert first['invalid_frames'] == 1 and first['start_frame'] == 1
+    assert second['start_frame'] == 2 and 'invalid_frames' not in second
+    assert first['frames'] == second['frames'] == 1
+    assert first['first_ms'] == 600 and second['first_ms'] == 700
+    assert turn.operations[-1]['result']['state'] == 'unknown'
+    assert len(list(tmp_path.glob('*.mp4'))) == 1
 
 
 def test_stop_and_bad_camera_keep_partial_record_and_mark_unknown_usage(console, tmp_path, monkeypatch):
@@ -346,7 +485,8 @@ def test_blocking_wam_captures_only_healthy_snapshot_streams(console, tmp_path, 
     assert len(list(folder.glob('turn-0001_*.mp4'))) == 2
     cameras = record['wam'][0]['cameras']
     assert cameras['head']['frames'] >= 1 and cameras['right_wrist']['frames'] >= 1
-    assert cameras['left_wrist']['error'] and len(list(folder.glob('自定义_抓取_*.mp4'))) == 2
+    assert cameras['left_wrist']['error'] and 'source_file' not in cameras['left_wrist']
+    assert len(list(folder.glob('*.mp4'))) == 2
     assert not agent.motion.fault
 
 

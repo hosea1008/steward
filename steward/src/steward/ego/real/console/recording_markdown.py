@@ -166,11 +166,16 @@ def _vision_table(counts):
 
 
 def _camera_links(cameras):
-    labels = {'head': '头部', 'left_wrist': '左腕', 'right_wrist': '右腕'}
+    labels = {'head': '头部', 'left_wrist': '左腕', 'right_wrist': '右腕', 'third': '第三人称'}
     links = []
     for cam, meta in cameras.items():
         name = _plain(labels.get(cam, cam))
-        if meta.get('file'):
+        if meta.get('source_file'):
+            link = quote(meta['source_file'], safe='')
+            start = meta['first_ms'] / 1000
+            end = (meta['last_ms'] + 1) / 1000
+            links.append(f"[{name} · {meta['frames']} 帧](./{link}#t={start:.3f},{end:.3f})")
+        elif meta.get('file'):
             link = quote(meta['file'], safe='')
             links.append(f"[{name} · {meta['frames']} 帧](./{link})")
         else:
@@ -182,6 +187,8 @@ def _videos(operations, per_operation):
     for index, op in enumerate(operations, 1):
         yield f"### {index:02} · {_plain(op['task'])}"
         yield f"{_clock(op['started_at'])} → {_clock(op['ended_at'])} · {op['duration_s']:.2f} s"
+        if 'start_ms' in op:
+            yield f"全程录像位置 · {op['start_ms']/1000:.3f}–{op['end_ms']/1000:.3f} 秒"
         yield _camera_links(op['cameras'])
         if per_operation[index - 1]:
             yield _vision_table(per_operation[index - 1])

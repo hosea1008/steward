@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+from http.client import parse_headers
 from pathlib import Path
 import socket
+import time
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
@@ -17,6 +19,37 @@ def fetch(url: str, timeout: float, limit: int = 4_000_000) -> tuple[bytes, str]
         if len(data) > limit:
             raise ValueError('设备响应超过大小限制')
         return data, response.headers.get_content_type()
+
+
+def mjpeg_frames(url, timeout, stop):
+    """Read length-delimited camera JPEGs, bounding each part and closing on cancellation."""
+    with build_opener(ProxyHandler({})).open(url, timeout=timeout) as response:
+        boundary = response.headers.get_boundary()
+        if response.headers.get_content_type() != 'multipart/x-mixed-replace' or not boundary:
+            raise ValueError('第三人称视频接口未返回 MJPEG')
+        marker = b'--' + boundary.encode('ascii')
+        previous = None
+        last_frame = time.monotonic()
+        while not stop.is_set():
+            line = response.readline(256)
+            if time.monotonic() - last_frame > timeout:
+                raise TimeoutError('第三人称视频流没有新画面')
+            if line in (b'\r\n', b'\n'):
+                continue
+            if not line or line.rstrip() != marker:
+                raise ValueError('第三人称视频流中断或分隔符无效')
+            headers = parse_headers(response)
+            size = int(headers.get('Content-Length', '0'))
+            if headers.get_content_type() != 'image/jpeg' or not 0 < size <= 4_000_000:
+                raise ValueError('第三人称视频帧类型或长度无效')
+            data = response.read(size)
+            if len(data) != size or not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9'):
+                raise ValueError('第三人称视频帧不完整')
+            frame_id = headers.get('X-Frame-Id')
+            if frame_id is None or frame_id != previous:
+                last_frame = time.monotonic()
+                yield data
+            previous = frame_id
 
 
 def read_json(url: str, timeout: float) -> dict:

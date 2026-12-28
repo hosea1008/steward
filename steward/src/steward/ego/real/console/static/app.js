@@ -59,7 +59,18 @@ function drawDevices(s) {
   $('devices').replaceChildren(...rows.map(row => {
     const n = el('div', 'device'), head = el('div', 'device-head', row.name);
     head.append(el('span', `pill ${['available','reachable','online'].includes(row.status) ? 'good' : row.status === 'unavailable' ? 'bad' : ''}`, t(row.status)));
-    n.append(head, el('div', 'device-address', row.address), el('div', 'device-detail', row.detail)); return n;
+    const detail = el('div', 'device-detail', row.detail);
+    if (row.id === 'third' && s.config?.third_camera) {
+      for (const [key, label] of [['stream_url', 'thirdStream'], ['snapshot_url', 'thirdSnapshot']]) {
+        const link = el('a', 'camera-link', t(label));
+        link.href = s.config.third_camera[key];
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        detail.append(link);
+      }
+    }
+    n.append(head, el('div', 'device-address', row.address), detail);
+    return n;
   }));
 }
 function details(data, label = t('details')) { const d = el('details', ''); d.append(el('summary', '', label), el('pre', '', typeof data === 'string' ? data : JSON.stringify(data, null, 2))); return d; }
@@ -564,7 +575,7 @@ function appendMarkdown(parent, tokens) {
     parent.append(node);
   }
 }
-function agentReply(text) {
+export function agentReply(text) {
   const body = el('div', 'chat-markdown');
   try {
     appendMarkdown(body, window.marked.lexer(text, {gfm: true, breaks: true}));
@@ -631,9 +642,14 @@ function renderChat(agent) {
     chatSession = agent.sessionId;
     followMessages = true;
   }
+  if (renderMessages(agent.messages || [])) followNewContent();
+}
+
+/** Reconcile one operator transcript without fetching state or issuing commands. */
+export function renderMessages(messages) {
   let changed = false;
   const keep = new Set();
-  for (const message of agent.messages || []) {
+  for (const message of messages) {
     const {thinking, ...entry} = message;
     const id = `chat-${entry.id}`; keep.add(id);
     let node = document.getElementById(id);
@@ -677,7 +693,7 @@ function renderChat(agent) {
   }
   for (const node of [...messageList.children]) if (!keep.has(node.id)) node.remove();
   // New conversation content always wins. Monitor and usage updates alone leave history in place.
-  if (changed) followNewContent();
+  return changed;
 }
 async function poll() {
   if (stopped) return;
@@ -856,11 +872,10 @@ setInterval(async () => {
 }, 1000);
 window.addEventListener('pagehide', () => { leaveTask(); stopped = true; posePanel?.then(panel => panel?.connect(null)); for (const c of cameras.values()) { c.controller?.abort(); if(c.url) URL.revokeObjectURL(c.url); } });
 window.addEventListener('pageshow', e => { if(e.persisted) location.reload(); });
-async function start() {
+export async function start() {
   try {
     profiles = (await api('/api/configs')).configs;
     $('robot').replaceChildren(...profiles.map(p => { const option = el('option', '', p.name); option.value = p.id; return option; }));
     drawConfiguration(selected()); resetCameras(selected()); poll(); frameLoop();
   } catch(e) { error(e.message); $('connect').disabled = true; }
 }
-start();

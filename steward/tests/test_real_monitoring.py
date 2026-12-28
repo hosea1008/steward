@@ -10,7 +10,7 @@ from steward.ego.real import observation
 from steward.ego.real.console import service
 from steward.ego.real.console.config import DEFAULT_CONFIG_DIR, load_configs
 from steward.ego.real.console.server import make_server
-from steward.ego.real.monitoring import Task
+from steward.ego.real.monitoring import Task, _RightArmReturn
 from steward.ego.real.motion import Motion
 from steward.net import HttpError, JsonServer, call
 
@@ -203,6 +203,76 @@ def test_history_reports_bounds_gaps_expiry_and_invalid_requests(camera_clock):
         assert task.frames.ranges()['head'] is None
         with pytest.raises(HttpError, match='事件已过期.*lookback_s'):
             observe(event_id=event_id)
+
+
+def test_arm_return_requires_a_reach_and_fresh_sustained_downward_samples():
+    detector = _RightArmReturn(10)
+    down = ['retracted', 'pointing_down']
+    assert not detector.update(9, ['extended'])
+    assert not detector.update(10.1, down)
+    assert not detector.update(10.36, down)
+    assert not detector.update(10.4, ['extended'])
+    assert not detector.update(10.5, down)
+    assert not detector.update(10.6, ['retracted'])
+    assert not detector.update(10.8, down)
+    assert not detector.update(10.8, down)
+    assert not detector.update(11.3, down)
+    assert detector.update(11.55, down)
+    assert not detector.update(11.7, [])
+    assert not detector.update(11.8, down)
+    assert not detector.update(12.07, down)
+    assert not detector.update(12.1, ['extended'])
+    assert not detector.update(12.2, down)
+    assert detector.update(12.46, down)
+
+
+def test_right_arm_return_wakes_camera_wait_after_feedback_recovers_without_stopping_wam():
+    with task_fixture() as task:
+        def query(tool, **args):
+            return task.query(tool, args, lambda: False)
+
+        kind = 'right_arm_retracted_down'
+        assert kind not in query('monitor_capabilities')['triggers']
+
+        class Poses:
+            def __init__(self):
+                self.frames = []
+
+            def select(self):
+                if not self.frames:
+                    raise HttpError(503, 'fixture stale pose')
+                return self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
+
+        task.poses = Poses()
+        assert kind in query('monitor_capabilities')['triggers']
+        task.manage(dict(POLICY, wake_attention=False, interval_s=60))
+        op = task.start(4)
+        args = dict(operation_id=op['operation_id'], timeout_s=2)
+        error = query('monitor_wait', **args)
+        assert error['events'][0]['kind'] == 'observer_unavailable'
+        assert '_right_arm' in error['observer_errors']
+        with task.cv:
+            start = time.time()
+            for delta, labels in [(0, ['extended']), (.1, ['retracted', 'pointing_down']),
+                                  (.36, ['retracted', 'pointing_down'])]:
+                right = dict(labels=labels, forward_mm=180, elevation_deg=-36, gripper_mm=3.4)
+                task.poses.frames.append(dict(received_at=start+delta, arms=dict(right=right)))
+            task.frames.update_health({'head': True, 'right_wrist': True})
+            for cam in ('head', 'right_wrist'):
+                task.frames.received(cam, b'image')
+        result = query('monitor_wait', **args, cameras='head,right_wrist')
+        assert [f['camera'] for f in result['frames']] == ['head', 'right_wrist']
+        assert 'observer_errors' not in result and result['reason'] == 'event'
+        event, = result['events']
+        assert event['kind'] == kind and event['level'] == 'DECISION_REQUIRED'
+        assert event['gripper_mm'] == 3.4 and result['operation']['state'] == 'running'
+        assert not task.finish.is_set() and not task.cancel.is_set()
+        assert query('monitor_wait', **(args | {'timeout_s': .15}))['reason'] == 'timeout'
+        task.ended(dict(state='succeeded'))
+        retry = task.start(4)
+        assert query('monitor_wait', operation_id=retry['operation_id'], timeout_s=.15)['reason'] == 'timeout'
+        task.manage(dict(action='stop'))
+        wait_for(lambda: not any(w.is_alive() for w in task.workers))
 
 
 def test_event_wait_deduplicates_gripper_travel_and_reads_historical_images(monkeypatch):
@@ -418,6 +488,8 @@ def test_only_owner_can_keep_task_online_or_end_it(monkeypatch, leave):
         def close(self):
             self.stop()
     cfg = config()
+    cfg.pop('third_camera', None)
+    cfg.pop('materials_url', None)
     monkeypatch.setitem(service.BOOT_ADAPTERS, cfg['model'], lambda *_: [])
     monkeypatch.setattr(service.Console, '_camera', lambda self, _: self.cancel.wait())
     monkeypatch.setattr(service.Console, '_health', lambda *_: None)

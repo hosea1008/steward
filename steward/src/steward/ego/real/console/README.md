@@ -16,15 +16,18 @@
 
 发送按钮下的“录制”开关默认关闭，发送时按当前页面的选择决定是否录制本轮。开启后每次发送都会从操作员指令记录到本轮结束或停止。关闭后不再导出后续指令。刷新页面或重新加载配置会关闭开关。录制只使用控制台已有的消息和画面，不改变模型请求、工具权限或任务的停止方式。
 
-每条开启录制的指令独占一个目录，默认位于 `steward/var/dsh/ego-real-console/recordings/<本轮指令首行>_YYYYMMDD-HHMMSS-微秒/`。时间取控制台主机收到指令时的本地时间。即使同一会话重复发送相同指令，也会分开保存。路径分隔符等字符会替换，长名称会截断，命名冲突时追加序号。自定义 `--dsh-home` 时使用该目录下的 `recordings/`。页面显示录制状态，悬停可查看完整路径。录制只保存在控制台主机上，不自动清理。
+每条开启录制的指令独占一个目录，默认位于 `steward/var/dsh/ego-real-console/recordings/YYYYMMDD-HHMMSS-微秒_<本轮指令首行>/`。时间取控制台主机收到指令时的本地时间，按目录名即可按时间排序。即使同一会话重复发送相同指令，也会分开保存。路径分隔符等字符会替换，长名称会截断，命名冲突时在指令末尾追加序号。自定义 `--dsh-home` 时使用该目录下的 `recordings/`。页面显示录制状态，悬停可查看完整路径。录制只保存在控制台主机上，不自动清理。
 
-每轮目录内有一个 JSON 和一个同名 Markdown 文件，以及三路全程视频和该轮各次 WAM 的三路分段视频。文件按会话实际轮次编号，未开启录制的轮次会跳过。
+每轮目录内有一个 JSON 和一个同名 Markdown 文件，以及每路相机的全程视频。默认配置共四路，包含三路机载画面和一路第三人称画面。每次 WAM 操作在各路全程视频中按帧定位。文件按会话实际轮次编号，未开启录制的轮次会跳过。
 
-- `turn-0001.md` 按时间展示操作员指令、Thinking、工具调用、Agent 回复和系统消息。可展开长 Thinking、调用参数和返回详情。全程录像和每次 WAM 的分段录像都有独立的三路视频相对链接，复制整个目录即可保留关联。“本轮视觉调用”按 `monitor_wait`、`observe_robot` 及各服务的 `analyze_scene` 列出调用次数、失败或未返回次数、返回的图片条目数和 Token 归属。每次 WAM 下方另列该操作的统计，优先按操作 ID 关联，没有 ID 时按调用发起时间归入对应操作。操作前后的独立观察只计入本轮。录像帧、历史图片重传和后台定时推理不计入工具调用表。文末列出本轮及截至本轮的会话累计 Token 用量。
-- `turn-0001.json` 包含本轮起止时间、停止标记、消息原文、工具名、入参、完整返回、调用和返回时间、能与界面匹配的 Thinking 及其时间。时间字段用 Unix 秒。每轮结束写入 `token_usage`（本轮）和 `session_token_usage`（截至本轮的会话累计，含未开启录制的轮次）。两者均含主 Agent、监控 Agent 及合计的输入、输出、总量。缺失时查看 `partial` 和 `missing`。
-- 从发送指令到本轮结束或停止，分别保存 `turn-0001_head.mp4`、`turn-0001_left_wrist.mp4` 和 `turn-0001_right_wrist.mp4`。没有调用 WAM 的轮次也录制三路全程视频。JSON 顶层的 `cameras` 按相机记录文件名、帧数、丢帧数和相对本轮开始的首末帧时间（毫秒）。
-- 每次 WAM 运行独立生成 `任务名_YYYYMMDD-HHMMSS-微秒_相机名.mp4`。三路共享同一主机本地开始时间，分别为 `head`、`left_wrist`、`right_wrist`。优先按当前 `factory-wam-operation` 表格中的 prompt 匹配任务名，未匹配时使用 prompt。每轮 JSON 的 `wam` 数组关联操作 ID、实际起止时间、执行结果与各路文件。
-- 分段录像跟随 WAM 执行线程，覆盖异步 `wam_start` 和同步 `wam_operate`。全程与分段录像复用控制台在线 JPEG 快照，按接收时间编码 H.264，当前配置每路约 10 帧/秒。视频编码在独立线程运行，队列满时丢帧并计数。无法启动录制时不发送该轮指令。运行中缺失相机或编码失败时保留其余记录，界面和 `recording_errors` 报告异常。强制杀进程可能丢失尚未写完的本轮记录。
+- `turn-0001.md` 按时间展示操作员指令、Thinking、工具调用、Agent 回复和系统消息。可展开长 Thinking、调用参数和返回详情。每次 WAM 的链接指向全程录像的对应时间段。播放器不支持 `#t=` 时，可按标注的秒数定位。复制整个目录即可保留关联。“本轮视觉调用”按 `monitor_wait`、`observe_robot` 及各服务的 `analyze_scene` 列出调用次数、失败或未返回次数、返回的图片条目数和 Token 归属。每次 WAM 下方另列该操作的统计，优先按操作 ID 关联，没有 ID 时按调用发起时间归入对应操作。操作前后的独立观察只计入本轮。录像帧、历史图片重传和后台定时推理不计入工具调用表。文末列出本轮及截至本轮的会话累计 Token 用量。
+- `turn-0001.json` 包含本轮起止时间、停止标记、消息原文、工具名、入参、完整返回、调用和返回时间、能与界面匹配的 Thinking 及其时间。绝对时间用 Unix 秒，后缀为 `_ms` 的偏移量相对 `timeline_start`，单位为毫秒。每轮结束写入 `token_usage`（本轮）和 `session_token_usage`（截至本轮的会话累计，含未开启录制的轮次）。两者均含主 Agent、监控 Agent 及合计的输入、输出、总量。缺失时查看 `partial` 和 `missing`。
+- `timeline_start` 是视频、WAM、双臂反馈和推理共用的本轮录制起点。`arm_pose.geometry` 保存本轮几何配置，`arm_pose.samples` 复用约 20 Hz 的双臂反馈。每帧包含 `at_ms` 和左右臂各六个关节角（度）、夹爪开度（毫米）。未配置姿态反馈时省略 `arm_pose`。录制不增加 CAN 读取，也不创建命名姿态。
+- `main_inferences` 按主 Agent 请求逐次记录 `attempt`（本轮从 1 开始）、`started_at`、`ended_at`、`start_ms`、`end_ms` 和 `status`。区间从客户端发起模型流请求到流结束，包含传输和回复生成。关闭 Thinking 也记录，重试另计，不包含工具执行或独立视觉分析。状态为 `completed`、`error`、`aborted` 或 `incomplete`。进程中断且未收到结束事件时，两个结束字段为 `null`。
+- 从发送指令到本轮结束或停止，分别保存 `turn-0001_head.mp4`、`turn-0001_left_wrist.mp4` 和 `turn-0001_right_wrist.mp4`。已配置 `third_camera` 时同时保存 `turn-0001_third.mp4`。没有调用 WAM 的轮次也录制全程视频。JSON 顶层的 `cameras` 按相机记录文件名、帧数、丢帧数和相对本轮开始的首末帧时间（毫秒）。
+- JSON 的 `wam` 按次记录同步 `wam_operate` 和异步 `wam_start` 的操作 ID、任务名、提示词、执行结果和起止时间。同一提示词的重试各有一条记录。任务名优先从 `factory-wam-operation` 的预设表匹配，未匹配时使用提示词。`start_ms` 和 `end_ms` 使用全程录像的单调时钟，单位为毫秒。
+- 按 `wam[i].cameras[cam].source_file` 打开本轮全程视频，按显示顺序从第 `start_frame` 帧（从 0 开始）连续读取 `frames` 帧。`first_ms`、`last_ms` 是这段画面在全程视频中的首末帧时间戳。若启动前 250 毫秒内有空闲时的有效画面，片段包含最近一帧。没有可用画面时记录错误。缺失的帧无法恢复。
+- 三路机载录像复用在线 JPEG 快照，每路约 10 帧/秒。第三人称录像仅在本轮开启录制时连接 MJPEG，按源帧接收时间编码，C920 当前为 1280×720、约 30 帧/秒。各路共用本轮时钟，无法保证曝光同步。第三人称断流时独立重连，JSON 的 `stream_interruptions` 和 `stream_error` 记录中断次数与最近一次错误，其他相机继续录制。视频编码在独立线程运行，队列满时丢帧并计数。无法启动录制时不发送该轮指令。运行中缺失相机或编码失败时保留其余记录，界面和 `recording_errors` 报告异常。强制杀进程可能丢失尚未写完的本轮记录。
 
 操作员对话顶部的“思考”下拉框控制主 Agent 的 DeepSeek Flash 推理档位，可选关闭、低、高、最高。加载真机配置时默认选低（`low`）。空闲时切换，下一轮生效，刷新页面或新建会话保留当前连接的选择。主 Agent 自己看图时也使用该档位。独立 DeepSeek 视觉分析请求始终关闭思考。
 
@@ -151,7 +154,9 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 
 [chat.py](chat.py) 复用 `world.chat.HarnessChat`，只注册真机 robot 会话，使用独立 home 中的 `ego-real` profile 并叠加原生 motion 工具插件。原有工位 WAM profile 保持独立。工具由 [motion.ts](../../../../../dsh/packages/dsh-tool-ego-real/src/motion.ts) 注册；[motion.py](../motion.py) 在本机私有 HTTP 服务中校验参数、控制运动互斥并处理取消；[drivers](../drivers) 保存已抽取的协议实现。UI 不直接发送设备协议。
 
-相机从 `snapshot_url` 按 `refresh_fps` 采样 JPEG，结合 `camera_status_url` 中 `topics[status_key]` 判断画面是否有效。上游离线或超时显示遮罩，不显示假实时图。`stream_url` 保留原始合并 MJPEG 入口。日志和网页展示缓存有界；DSH 会话记录保存在所选 home，后续消息延续同一会话，断开配置后建立新会话。
+可选的 `third_camera` 配置第三人称相机。填写 `name`、`status_url`、`stream_url`、`snapshot_url` 和名义帧率 `fps`。加载后，“设备与接口”根据独立状态接口的 `running`、`topics.third` 和 `age_ms` 显示在线情况。“实时画面”和“快照”在新标签页直接打开相机地址，浏览器需能访问相机所在网络。流服务需提供带 `Content-Length` 的 MJPEG 分帧。第三人称相机只用于操作员查看和录制，不进入 Agent 视觉缓存或 WAM 输入。
+
+机载相机从 `snapshot_url` 按 `refresh_fps` 采样 JPEG，结合 `camera_status_url` 中 `topics[status_key]` 判断画面是否有效。上游离线或超时显示遮罩，不显示假实时图。`stream_url` 保留原始合并 MJPEG 入口。日志和网页展示缓存有界；DSH 会话记录保存在所选 home，后续消息延续同一会话，断开配置后建立新会话。
 
 ## 真机 Skills
 
@@ -196,10 +201,12 @@ NAVIS 驱动同时检查 `/agx_smach_state` 的任务调度状态和 `/run_manag
 - `monitor_status` 返回近期事件、策略、观察错误、夹爪和操作进度。`monitor_wait` 等待事件、结束或超时，等待期间无需轮询模型。传入 `cameras` 可在返回事件时一并查看画面。相机不可用时仍返回事件和 `observation_error`。等待结果用 `monitor_active` 标记策略是否开启，省略完整策略、空的近期记录、空的夹爪和观察错误字段及重复标识。用事件 `id` 回看，用 `operation.operation_id` 继续等待。完整策略和事件见 `monitor_status`，完整姿态标定和阈值见 `observe_robot`。
 - `monitor_wait` 同时指定 WAM 操作 ID 和 `head` 时，从首次夹爪变化起和操作结束时，自动附带最多 3 张头部历史帧。夹爪监控关闭或不可用时从首次等待起采样。范围从本次 WAM 开始或上一回成功取头图起，最多最近 8 秒。取靠近起点、中央和末尾的帧，跳过缺失、冻结和重复图像。先按时间返回历史帧，再返回当前所选相机和可选骨架。按 `frames` 的顺序、`kind`、`received_at` 和 `age_s` 区分各帧。历史帧不参与当前姿态的时间差计算。抽帧无法保证捕获所有瞬间。
 - `observe_robot` 和 `analyze_scene` 默认读取最新画面。相机 ID 用逗号分隔，例如 `head,right_wrist`。传 `lookback_s=29` 回看 29 秒前的画面，或传本轮的 `event_id` 和 `offset_s=-10` 回看事件前 10 秒。两种方式互斥。`lookback_s` 允许 0–120 秒，`offset_s` 允许 −120 至 +5 秒，默认 0。目标时刻须已到达并在最近 120 秒内。
-- 每路相机从连接后开始在内存中缓存最近 120 秒的 JPEG，独立于录制开关。断开或重启后重新积累。按主机接收时刻选择离目标时间 0.5 秒以内的帧，各路接收时间差最多 0.35 秒。超出缓存或缺帧会返回该路的缓存范围。相机离线、画面过期、重复帧持续超过配置时限或时间差过大会拒绝观测。快照接口没有曝光时间，无法证明传感器同步。
-- `analyze_scene` 向指定的视觉后端请求一次独立观察。可用 `STEWARD_LOCAL_VLM_BASE_URL` 和 `STEWARD_LOCAL_VLM_MODEL` 注册兼容 OpenAI Chat Completions 的本地视觉服务，密钥可放入 `STEWARD_LOCAL_VLM_KEY`。服务需支持 JPEG 数据 URL，并返回含 `status`（normal、attention 或 unknown）和 `evidence` 的 JSON 对象。未配置时不会自动转发到其他服务。
+- 每路机载相机从连接后开始在内存中缓存最近 120 秒的 JPEG，独立于录制开关。断开或重启后重新积累。按主机接收时刻选择离目标时间 0.5 秒以内的帧，各路接收时间差最多 0.35 秒。超出缓存或缺帧会返回该路的缓存范围。相机离线、画面过期、重复帧持续超过配置时限或时间差过大会拒绝观测。快照接口没有曝光时间，无法证明传感器同步。
+- `analyze_scene` 向指定的视觉后端请求一次独立观察。只有同时设置 `STEWARD_LOCAL_VLM_BASE_URL` 和 `STEWARD_LOCAL_VLM_MODEL`，`monitor_manage` 和 `analyze_scene` 才向 Agent 提供 `local` 选项。配置齐全不保证服务在线。密钥可放入 `STEWARD_LOCAL_VLM_KEY`。本地服务需兼容 OpenAI Chat Completions，支持 JPEG 数据 URL，并返回含 `status`（normal、attention 或 unknown）和 `evidence` 的 JSON 对象。未配置时不会自动转发到其他服务。
 
 默认 `events` 模式仅检测事件。WAM 只通过双臂 CAN 实测开度变化触发夹爪事件，标注 measured。默认阈值为 3 毫米，同一方向连续变化合并。默认 WAM 执行时每 4 秒触发检查，其他阶段每 15 秒检查，连续 20 秒无新 chunk 或夹爪变化触发提醒。选用 local 或 deepseek 时按间隔进行后台视觉判断，前次请求未结束时跳过新采样。DEBUG 和 PROGRESS 不唤醒模型。ATTENTION 默认唤醒，可用 `wake_attention=false` 关闭。DECISION_REQUIRED 和 CRITICAL 始终唤醒等待。同步导航等工具仍需等调用返回才能处理已收集的事件。
+
+已配置双臂反馈且开启任务监控时，运行中的 WAM 会复用只读姿态缓存。右臂先离开收回区，再连续至少 0.25 秒同时满足 `retracted` 和 `pointing_down`，触发 `right_arm_retracted_down`（DECISION_REQUIRED）。当前配置为夹持中心前伸不超过 240 mm、夹爪俯角至少 30°。同一操作内要重新前伸至 `extended` 才能再次触发。姿态缺失中断计时并报告观察错误，恢复反馈后自动继续。事件只唤醒等待或在下一次等待时返回，不能中断模型推理，也不会自行发出停止或运动指令。主 Agent 根据相机证据判断持物并调用 `wam_finish`。
 
 真机控制台允许连续调用 `monitor_wait`、`monitor_status`、`wam_status` 和 `observe_robot`，其他工具仍受 DSH 重复调用提醒约束。系统提示负责通用执行规则和真机运动限制，Task Context 维护库房流程和现场例外，`factory-wam-operation` 维护预设、视觉判据及纠偏方式。
 
@@ -283,7 +290,7 @@ Agent 按操作员下达任务后不再回复的方式工作。它根据本轮�
 
 DEBUG 导航日志以毫秒记录横移准备、零速到停稳（`zero_to_stopped`）、停稳到新定位（`stopped_to_pose`）、预存耗时（`save_task`）及交接时剩余等待（`remaining_save_wait`）、参数设置（`configure`）、零速到启动请求（`zero_to_dispatch`）和请求应答耗时（`run_list_task`）。收到启动后的正向轮速反馈时记录 `zero_to_forward_feedback`，表示从发出零速到首次检测到前进速度超过 0.01 m/s 的时间。预存与横移重叠，不能把各项直接相加。
 
-取料时每次只取一个库存单位。Agent 在移动底盘或操作升降柱前先让双臂归零，归零后手臂未动时可复用结果。两个持物例外都在 WAM 结束后执行。一是大件夹持稳定但远端仍搭在源箱边沿或留在箱内时保持夹紧，以 0.2 m/s 后退 2 秒，名义距离 40 cm。后退后确认整件已脱离且仍夹稳再下放。二是按物体大小调用 [composite-skills](../../../../../dsh/packages/dsh-bundle-ego-real/skills/composite-skills/SKILL.md) 的入框组合。运行时并行调至 150 mm 和加载下放姿态，保持夹爪目标。两者到位后打开右爪，再将双臂归零。归零前提与例外由提示和技能引导，驱动不做碰撞规划。
+取料时每次只取一个库存单位。Agent 在移动底盘或操作升降柱前先让双臂归零，归零后手臂未动时可复用结果。两个持物例外都在 WAM 结束后执行。一是大件夹持稳定但远端仍搭在源箱边沿或留在箱内时保持夹紧，以 0.2 m/s 后退 2.5 秒，名义距离 50 cm。后退后确认整件已脱离且仍夹稳再下放。二是按物体大小调用 [composite-skills](../../../../../dsh/packages/dsh-bundle-ego-real/skills/composite-skills/SKILL.md) 的入框组合。运行时并行调至 150 mm 和加载下放姿态，保持夹爪目标。两者到位后打开右爪，再将双臂归零。归零前提与例外由提示和技能引导，驱动不做碰撞规划。
 
 主 Agent 在整段执行期间等待工具返回，结束后按 Task Context 复核。返回的 `steps` 包含各步参数和结果，`release_verified=false` 表示未验证实际释放。任一动作失败或缺少到位反馈时中止其余步骤，通知并行中的升降柱停止或双臂保持。运行时在驱动清理结束后释放运动权限，失败保留组合故障锁。已经下发的动作不会回滚。
 

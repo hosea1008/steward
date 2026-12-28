@@ -15,11 +15,12 @@ from PIL import Image
 
 from steward.net import HttpError
 from ..token_usage import TokenUsage
+from .adapters import mjpeg_frames
 from .recording_markdown import render_turn
 
 
 def _name(text):
-    # Leave room for a timestamp, camera ID and extension on byte-limited filesystems.
+    # Leave room for a timestamp and collision suffix on byte-limited filesystems.
     clean = re.sub(r'[\x00-\x1f\x7f/\\:*?"<>|]+', '_', text)
     return clean.encode('utf-8')[:150].decode('utf-8', 'ignore').strip(' .') or '任务'
 
@@ -35,7 +36,7 @@ def _folder(root, instruction, timestamp):
     index = 1
     while True:
         suffix = '' if index == 1 else f' ({index})'
-        candidate = root / f'{title}{suffix}_{stamp}'
+        candidate = root / f'{stamp}_{title}{suffix}'
         try:
             candidate.mkdir(mode=0o700)
             return candidate
@@ -103,11 +104,9 @@ class _Video:
 class Turn:
     """One accepted instruction. Frame capacity is bounded independently of WAM start/stop events."""
 
-    def __init__(self, folder, number, config, skills, before):
+    def __init__(self, folder, number, config, skills, before, poses=None):
         self.path = folder / f'turn-{number:04d}.json'
         self.before = before
-        self.cameras = [c['id'] for c in config.get('cameras', [])]
-        self.fps = round(config.get('refresh_fps', 10))
         self.names = {}
         for line in skills.entries.get('factory-wam-operation', {}).get('text', '').splitlines():
             fields = [s.strip(' `') for s in line.strip().strip('|').split('|')]
@@ -115,120 +114,200 @@ class Turn:
                 self.names[fields[1]] = fields[0]
         self.entries = []
         self.results = {}
+        self.inferences = []
         self.operations = []
-        self.video_prefixes = set()
         self.errors = []
         self.stopped = False
         self.lock = threading.Lock()
         self.current = None
         self.closed = False
         self.started = time.monotonic()
-        self.videos = self._videos(self.path.stem)
-        self.latest = {}
+        self.timeline_start = time.time()
+        self.poses = poses
+        self.pose_samples = []
+        third = config.get('third_camera')
+        rates = {c['id']: round(config.get('refresh_fps', 10)) for c in config.get('cameras', [])}
+        if third:
+            rates['third'] = third['fps']
+        self.cameras = list(rates)
+        self.videos = {cam: _Video(folder / f'{self.path.stem}_{cam}.mp4', rate, dict(frames=0, dropped=0))
+                       for cam, rate in rates.items()}
         self.events = queue.SimpleQueue()
-        self.capacity = threading.BoundedSemaphore(90)
+        self.capacity = dict.fromkeys(self.cameras, threading.BoundedSemaphore(90))
+        if third:
+            # A burst on the remote stream must not consume the onboard queue's slots.
+            self.capacity['third'] = threading.BoundedSemaphore(third['fps'])
+        self.third_stop = threading.Event()
+        self.third_reader = None
         self.writer = threading.Thread(target=self._write_video, name='console-recording', daemon=True)
         self.writer.start()
+        if poses is not None:
+            try:
+                poses.begin_recording(self.started, self.pose_samples)
+            except Exception:
+                self.events.put(None)
+                self.writer.join()
+                raise
+        if third:
+            self.third_reader = threading.Thread(target=self._record_third,
+                                                 args=(third['stream_url'], config['request_timeout_s']),
+                                                 name='console-recording-third', daemon=True)
+            try:
+                self.third_reader.start()
+            except RuntimeError as exc:
+                self.third_reader = None
+                self.videos['third'].meta['error'] = f'无法启动第三人称录像线程。{exc}'
 
-    def _videos(self, prefix):
-        return {cam: _Video(self.path.parent / f'{prefix}_{cam}.mp4', self.fps, dict(frames=0, dropped=0))
-                for cam in self.cameras}
+    def inference(self, event):
+        """Pair private DSH events by attempt. A killed process may leave the last end unknown."""
+        attempt, status, stamp = event.get('attempt'), event.get('status'), event.get('time_ms')
+        if type(attempt) is not int or attempt < 1 or type(stamp) is not int or not 0 < stamp < 10**14:
+            self.errors.append('主 Agent 推理时间事件无效，回放可能缺少片段。')
+            return
+        offset = stamp - round(self.timeline_start * 1000)
+        if status == 'start' and attempt == len(self.inferences) + 1:
+            self.inferences.append(dict(attempt=attempt, started_at=stamp/1000, start_ms=offset,
+                                        ended_at=None, end_ms=None, status='incomplete'))
+        elif (status in ('completed', 'error', 'aborted', 'incomplete') and attempt <= len(self.inferences)
+              and self.inferences[attempt-1]['end_ms'] is None and offset >= self.inferences[attempt-1]['start_ms']):
+            self.inferences[attempt-1].update(ended_at=stamp/1000, end_ms=offset, status=status)
+        else:
+            self.errors.append('主 Agent 推理时间事件不匹配，请核对录制时间轴。')
+
+    def _record_third(self, url, timeout):
+        """Keep the external feed out of the robot frame cache and the WAM inputs."""
+        meta = self.videos['third'].meta
+        while not self.third_stop.is_set():
+            try:
+                for jpeg in mjpeg_frames(url, timeout, self.third_stop):
+                    self.frame('third', jpeg)
+            except Exception as exc:
+                if self.third_stop.is_set():
+                    return
+                meta['stream_interruptions'] = meta.get('stream_interruptions', 0) + 1
+                meta['stream_error'] = str(exc)
+                self.third_stop.wait(.5)
 
     def wam_started(self, prompt, operation_id):
-        """Start a fresh clip per operation, including retries with identical prompts."""
+        """Order operation boundaries with camera callbacks, even when encoding lags."""
         with self.lock:
             if self.closed:
                 return
             now = time.monotonic()
-            started = time.time()
             name = self.names.get(prompt.strip()) or prompt.strip()
-            prefix = f'{_name(name)}_{_stamp(started)}'
-            if prefix in self.video_prefixes:
-                prefix += f'_{len(self.operations) + 1}'
-            self.video_prefixes.add(prefix)
-            videos = self._videos(prefix)
-            op = dict(task=name, prompt=prompt, operation_id=operation_id, started_at=started,
-                      cameras={cam: video.meta for cam, video in videos.items()})
+            op = dict(task=name, prompt=prompt, operation_id=operation_id, started_at=time.time(),
+                      start_ms=round((now - self.started) * 1000),
+                      cameras={cam: dict(frames=0, dropped=0) for cam in self.cameras})
             self.operations.append(op)
-            self.current = now, op, videos
-            for cam, (jpeg, at) in self.latest.items():
-                if now - at <= .25:
-                    # This snapshot is already in the full turn.
-                    self._queue_frame(jpeg, [(videos[cam], 0.)])
-
-    def _queue_frame(self, jpeg, targets):
-        if self.capacity.acquire(blocking=False):
-            self.events.put(('frame', jpeg, targets))
-        else:
-            for video, _ in targets:
-                video.meta['dropped'] += 1
+            self.current = now, op
+            self.events.put(('start', op, now - self.started))
 
     def frame(self, cam, jpeg):
         with self.lock:
             if self.closed:
                 return
-            now = time.monotonic()
-            targets = [(self.videos[cam], now - self.started)]
-            if self.current:
-                start, _, videos = self.current
-                targets.append((videos[cam], now - start))
+            if self.capacity[cam].acquire(blocking=False):
+                self.events.put(('frame', cam, jpeg, time.monotonic() - self.started))
             else:
-                self.latest[cam] = jpeg, now
-            self._queue_frame(jpeg, targets)
+                self.videos[cam].meta['dropped'] += 1
+                if self.current:
+                    self.current[1]['cameras'][cam]['dropped'] += 1
 
     def wam_ended(self, result):
         with self.lock:
             if self.current:
-                start, op, videos = self.current
-                op.update(ended_at=time.time(), duration_s=time.monotonic()-start, result=result)
+                start, op = self.current
+                now = time.monotonic()
+                op.update(ended_at=time.time(), duration_s=now-start, result=result,
+                          end_ms=round((now - self.started) * 1000))
                 self.current = None
-                self.latest.clear()
-                self.events.put(('end', op['task'], videos))
+                self.events.put(('end',))
+
+    @staticmethod
+    def _index_frame(segment, video):
+        # Index successfully encoded frames, never input counts or nominal FPS.
+        segment.setdefault('start_frame', video.meta['frames'] - 1)
+        segment.setdefault('first_ms', video.pts)
+        segment['last_ms'] = video.pts
+        segment['frames'] += 1
 
     def _write_video(self):
-        while True:
-            event = self.events.get()
-            if event is None:
-                return
-            if event[0] == 'frame':
-                _, jpeg, targets = event
+        active = None
+        latest = {}
+        while (event := self.events.get()) is not None:
+            if event[0] == 'start':
+                _, op, elapsed = event
+                active = op['cameras']
+                # Preserve the previous clip's leading snapshot without encoding it twice.
+                for cam, at in latest.items():
+                    if elapsed - at <= .25:
+                        self._index_frame(active[cam], self.videos[cam])
+                latest.clear()
+                continue
+            if event[0] == 'end':
+                active = None
+                continue
+            _, cam, jpeg, elapsed = event
+            video = self.videos[cam]
+            try:
+                if 'error' in video.meta:
+                    continue
                 try:
-                    # Decode once, keeping the full turn and WAM clip on separate timelines.
                     with Image.open(BytesIO(jpeg)) as source:
                         image = source.convert('RGB')
                 except Exception as exc:
-                    for video, _ in targets:
-                        video.meta['invalid_frames'] = video.meta.get('invalid_frames', 0) + 1
-                        video.meta.setdefault('decode_error', str(exc))
-                else:
-                    for video, elapsed in targets:
-                        if 'error' not in video.meta:
-                            try:
-                                video.add(image, elapsed)
-                            except Exception as exc:
-                                video.meta['error'] = str(exc)
-                finally:
-                    self.capacity.release()
-                continue
-            _, label, videos = event
-            for cam, video in videos.items():
-                meta = video.meta
+                    for meta in ([video.meta, active[cam]] if active else [video.meta]):
+                        meta['invalid_frames'] = meta.get('invalid_frames', 0) + 1
+                        meta.setdefault('decode_error', str(exc))
+                    continue
                 try:
-                    video.close()
+                    video.add(image, elapsed)
                 except Exception as exc:
-                    meta['error'] = str(exc)
-                if not meta['frames']:
-                    meta.setdefault('error', meta.get('decode_error', '没有收到在线相机画面'))
-                error = meta.get('error') or meta.get('decode_error', '')
-                if error or meta['dropped']:
-                    self.errors.append(f"{label} {cam} {error} 丢帧 {meta['dropped'] + meta.get('invalid_frames', 0)}")
+                    video.meta['error'] = str(exc)
+                    continue
+                if active is None:
+                    latest[cam] = elapsed
+                else:
+                    self._index_frame(active[cam], video)
+            finally:
+                self.capacity[cam].release()
+
+        for cam, video in self.videos.items():
+            try:
+                video.close()
+            except Exception as exc:
+                video.meta['error'] = str(exc)
+            self._report('全程', cam, video.meta)
+            for op in self.operations:
+                segment = op['cameras'][cam]
+                if segment['frames'] and 'file' in video.meta:
+                    segment['source_file'] = video.meta['file']
+                elif video.meta.get('error'):
+                    segment['error'] = video.meta['error']
+                self._report(op['task'], cam, segment)
+
+    def _report(self, label, cam, meta):
+        if not meta['frames']:
+            meta.setdefault('error', meta.get('decode_error') or meta.get('stream_error') or '没有收到在线相机画面')
+        if meta.get('stream_interruptions'):
+            self.errors.append(f"{label} {cam} 视频流中断 {meta['stream_interruptions']} 次，录像可能有缺口。"
+                               f"请检查相机服务。{meta['stream_error']}")
+            if not meta['frames']:
+                return
+        error = meta.get('error') or meta.get('decode_error', '')
+        if error or meta['dropped']:
+            self.errors.append(f"{label} {cam} {error} 丢帧 {meta['dropped'] + meta.get('invalid_frames', 0)}")
 
     def close_videos(self):
         """Exclude late camera callbacks before flushing all accepted frames and finalizing files."""
         with self.lock:
             self.closed = True
+            self.third_stop.set()
         self.wam_ended({'state': 'unknown'})
-        self.events.put(('end', '全程', self.videos))
+        if self.poses is not None:
+            self.poses.end_recording(self.pose_samples)
+        if self.third_reader:
+            self.third_reader.join()
         self.events.put(None)
         self.writer.join()
 
@@ -251,10 +330,15 @@ class Turn:
         if main is None:
             self.errors.append('无法读取主 Agent 会话用量和 Thinking')
         record = dict(session_id=session_id, started_at=messages[0]['t'], ended_at=ended,
+                      timeline_start=self.timeline_start, main_inferences=self.inferences,
                       stopped=self.stopped, messages=messages, wam=self.operations,
                       cameras={cam: video.meta for cam, video in self.videos.items()},
                       token_usage=_usage(main, monitor, self.before),
                       session_token_usage=_usage(main, monitor), recording_errors=self.errors)
+        if self.poses is not None:
+            record['arm_pose'] = dict(geometry=self.poses.cfg, samples=self.pose_samples)
+            if not self.pose_samples:
+                self.errors.append('未收到双臂姿态，回放将显示无数据。请检查双臂反馈。')
         partial = self.path.with_suffix('.json.part')
         with partial.open('x', encoding='utf-8') as output:
             json.dump(record, output, ensure_ascii=False, indent=2)
@@ -291,7 +375,7 @@ class Recorder:
                 baseline['main'] = None
                 self.thinking.attach(dict(sessionId=session_id, messages=[], token_usage=baseline), {})
             folder = _folder(self.root, text, requested_at)
-            self.turn = Turn(folder, self.number + 1, self.config, self.skills, baseline)
+            self.turn = Turn(folder, self.number + 1, self.config, self.skills, baseline, self.motion.poses)
         except Exception as exc:
             self.status = dict(active=False, error=f'录制未启动。{exc}')
             raise HttpError(503, f'无法开始录制，本轮未发送。请检查录制目录和 PyAV 依赖。{exc}') from exc

@@ -6,7 +6,9 @@ const colors = {left: '#51b3ff', right: '#ffad54'};
 const radians = deg => deg * Math.PI / 180;
 const clamp = (x, low, high) => Math.max(low, Math.min(x, high));
 
-function draw(canvas, pose, {yaw, tilt, focus, zoom}) {
+export const oblique = {yaw:143, tilt:26, zoom:1, focus:null};
+
+export function draw(canvas, pose, {yaw, tilt, focus, zoom}) {
   const w = canvas.clientWidth, h = canvas.clientHeight;
   const ratio = window.devicePixelRatio || 1;
   if (!w || !h) return;
@@ -114,7 +116,7 @@ function draw(canvas, pose, {yaw, tilt, focus, zoom}) {
   }
 }
 
-function metricCard(side) {
+export function metricCard(side) {
   const box = document.createElement('article');
   box.className = 'pose-arm ' + side;
   const header = document.createElement('h3'), posture = document.createElement('small');
@@ -149,7 +151,7 @@ export function mountPose() {
   const redraw = () => { if (camera) draw(canvas,pose,camera); };
   function preset(name) {
     const focus = ['left','right'].includes(name) ? name : null;
-    camera = {yaw: focus ? 0 : name === 'top' ? 90 : 143, tilt: focus ? 0 : name === 'top' ? 90 : 26, zoom: 1, focus};
+    camera = focus || name === 'top' ? {yaw: focus ? 0 : 90, tilt: focus ? 0 : 90, zoom: 1, focus} : {...oblique};
     for (const b of buttons) b.setAttribute('aria-pressed', String(b.dataset.view === name));
     redraw();
   }

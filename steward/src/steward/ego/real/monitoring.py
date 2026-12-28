@@ -10,6 +10,7 @@ import time
 
 from steward.net import HttpError
 from . import observation
+from .arm_pose import MAX_AGE_S as POSE_MAX_AGE_S
 from .token_usage import TokenUsage
 from .pose_render import render_pose
 from .drivers.arm_position import frame_stream, read_frames
@@ -20,6 +21,38 @@ POSE_FLAGS = ('include_arm_state', 'include_arm_render')
 VIEW_FIELDS = ('cameras', 'event_id', 'offset_s', 'lookback_s')
 MAX_EVENT_DELAY_S = 5
 LEVELS = ('DEBUG', 'PROGRESS', 'ATTENTION', 'DECISION_REQUIRED', 'CRITICAL')
+RETURN_HOLD_S = .25
+
+
+class _RightArmReturn:
+    """Detect one sustained return per reach, using distinct measured samples."""
+
+    def __init__(self, started_at):
+        self.last = started_at
+        self.since = None
+        self.armed = False
+        self.reported = False
+
+    def update(self, timestamp, labels):
+        if timestamp <= self.last:
+            return False
+        if timestamp - self.last > POSE_MAX_AGE_S:
+            self.since = None
+        self.last = timestamp
+        # After the first alert, require a full new reach to avoid wrist oscillation.
+        if 'extended' in labels or (not self.reported and 'retracted' not in labels):
+            self.armed = True
+        if not self.armed or 'retracted' not in labels or 'pointing_down' not in labels:
+            self.since = None
+            return False
+        if self.since is None:
+            self.since = timestamp
+        if timestamp - self.since < RETURN_HOLD_S:
+            return False
+        self.armed = False
+        self.reported = True
+        self.since = None
+        return True
 
 
 def number(value, low, high):
@@ -146,6 +179,8 @@ class Task:
             self.progress_at = time.monotonic()
             self.wake_attention = policy['wake_attention']
             self._spawn(self._timer, self.revision, policy)
+            if self.poses is not None:
+                self._spawn(self._right_arm, self.revision, policy)
             if policy['gripper']:
                 self._spawn(self._grippers, self.revision, policy)
             self._publish('monitor_started', 'PROGRESS')
@@ -214,6 +249,33 @@ class Task:
         finally:
             self.analysis.release()
 
+    def _right_arm(self, revision, policy):
+        """Read the shared pose cache. A return wakes the agent without stopping WAM."""
+        while True:
+            with self.cv:
+                if not self._current(revision):
+                    return
+                if not self.operation or self.operation['state'] != 'running':
+                    self.cv.wait()
+                    continue
+                try:
+                    pose = self.poses.select()
+                except HttpError as exc:
+                    self.arm_return.since = None
+                    if '_right_arm' not in self.observer_errors:
+                        self._publish('observer_unavailable', 'DECISION_REQUIRED',
+                                      source='_right_arm', error=str(exc), status='unknown')
+                    self.observer_errors['_right_arm'] = str(exc)
+                else:
+                    self.observer_errors.pop('_right_arm', None)
+                    right = pose['arms']['right']
+                    if self.arm_return.update(pose['received_at'], right['labels']):
+                        self.grasp_started = True
+                        self._publish('right_arm_retracted_down', 'DECISION_REQUIRED',
+                                      forward_mm=right['forward_mm'], elevation_deg=right['elevation_deg'],
+                                      gripper_mm=right['gripper_mm'], received_at=pose['received_at'])
+                self.cv.wait(.05)
+
     def _grippers(self, revision, policy):
         devices = {arm['id']: arm['device'] for arm in self.config['arms']}
         with frame_stream(devices, (0x2A8,)) as stream:
@@ -258,7 +320,9 @@ class Task:
             self.progress_at = time.monotonic()
             self.head_since = self.progress_at
             self.grasp_started = False
+            self.arm_return = _RightArmReturn(time.time())
             self._publish('wam_started', 'PROGRESS')
+            self.cv.notify_all()
             return self.operation.copy()
 
     def progress(self, data):
@@ -478,7 +542,8 @@ class Task:
             return dict(cameras=list(self.frames.history), arm_pose=self.poses is not None, time_source='host_receive', providers=observation.providers(),
                         camera_history_s=observation.HISTORY_S, lookback_ranges=self.frames.ranges(),
                         wait_head_history=dict(max_frames=3, window_s=observation.WAIT_WINDOW_S),
-                        triggers=['interval', 'gripper', 'no_progress', 'visual', 'wam_ended'],
+                        triggers=['interval', 'gripper', 'no_progress', 'visual', 'wam_ended']
+                                 + (['right_arm_retracted_down'] if self.poses is not None else []),
                         finish='script_stop' if self.config['wam']['adapter'] == 'veomni-script' else 'web_stop',
                         levels=LEVELS)
         raise HttpError(400, '未知监控工具')

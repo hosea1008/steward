@@ -86,6 +86,14 @@ class Console:
                 if self.cancel.is_set():
                     return
                 self.devices = devices
+                if 'third_camera' in config:
+                    third = config['third_camera']
+                    self.devices.append(dict(id='third', name=third['name'], address=third['stream_url'],
+                                             status='unknown', detail='正在检查第三人称画面'))
+                    reader = threading.Thread(target=self._third_health, args=(config,),
+                                              name='real-third-health', daemon=True)
+                    self.readers.append(reader)
+                    reader.start()
                 if 'materials_url' in config:
                     self.devices.append(dict(id='materials', name='物料系统', address=config['materials_url'],
                                              status='unknown', detail='检查库存与库位接口'))
@@ -117,6 +125,31 @@ class Console:
             if agent:
                 agent.stop()
 
+    def _device_health(self, identifier, status, detail):
+        with self.lock:
+            if self.cancel.is_set():
+                return
+            for i, device in enumerate(self.devices):
+                if device['id'] == identifier and (device['status'], device['detail']) != (status, detail):
+                    self.devices[i] = dict(device, status=status, detail=detail)
+                    self.emit('DEBUG' if status == 'online' else 'WARNING', identifier,
+                              device.get('name', identifier), self.devices[i])
+
+    def _third_health(self, config):
+        """Poll the external camera independently of onboard perception and motion."""
+        while not self.cancel.is_set():
+            try:
+                data = read_json(config['third_camera']['status_url'], config['request_timeout_s'])
+                age = data.get('age_ms')
+                if (data.get('running') is not True or data['topics'].get('third') is not True
+                        or type(age) not in (float, int) or not 0 <= age <= config['stale_after_s'] * 1000):
+                    raise ValueError('第三人称相机未运行或画面已过期')
+                status, detail = 'online', f"{data['width']}×{data['height']} · {data['fps']} FPS"
+            except Exception as exc:
+                status, detail = 'unavailable', str(exc)
+            self._device_health('third', status, detail)
+            self.cancel.wait(config['health_interval_s'])
+
     def _materials_health(self, config):
         """Poll both warehouse endpoints independently so timeouts cannot age camera health."""
         while not self.cancel.is_set():
@@ -128,13 +161,7 @@ class Console:
                     detail += '，部分库存与库位不一致'
             except Exception as exc:
                 status, detail = 'unavailable', str(exc)
-            with self.lock:
-                if self.cancel.is_set():
-                    return
-                for i, device in enumerate(self.devices):
-                    if device['id'] == 'materials' and (device['status'], device['detail']) != (status, detail):
-                        self.devices[i] = dict(device, status=status, detail=detail)
-                        self.emit('DEBUG' if status == 'online' else 'WARNING', 'materials', '物料系统', self.devices[i])
+            self._device_health('materials', status, detail)
             self.cancel.wait(config['health_interval_s'])
 
     def _health(self, config):

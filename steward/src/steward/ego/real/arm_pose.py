@@ -203,11 +203,25 @@ class PoseStream:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.history = deque(maxlen=200)
+        self.recording = None
         self.error = '等待双臂关节反馈'
         self.worker = threading.Thread(target=self._run, name='arm-pose-feedback', daemon=True)
 
     def start(self):
         self.worker.start()
+
+    def begin_recording(self, started, samples):
+        """Copy validated joint feedback into one turn without a second CAN reader."""
+        with self.lock:
+            if self.recording is not None:
+                raise RuntimeError('上一轮双臂姿态录制尚未结束')
+            self.recording = started, samples
+
+    def end_recording(self, samples):
+        """Detach the sample list before serialization, including aborted turns."""
+        with self.lock:
+            if self.recording and self.recording[1] is samples:
+                self.recording = None
 
     def close(self):
         self.stop.set()
@@ -248,6 +262,11 @@ class PoseStream:
         with self.lock:
             self.history.append((now, pose))
             self.error = None
+            if self.recording and now >= self.recording[0]:
+                started, rows = self.recording
+                rows.append(dict(at_ms=round((now-started)*1000), **{
+                    side: dict(joints_deg=list(arm['joints_deg']), gripper_mm=arm['gripper_mm'])
+                    for side, arm in pose['arms'].items()}))
 
     def select(self, at=None):
         with self.lock:

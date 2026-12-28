@@ -19,6 +19,10 @@
       "types": "./lib/motion.d.ts",
       "default": "./lib/motion.js"
     },
+    "./inference-timing": {
+      "types": "./lib/inference-timing.d.ts",
+      "default": "./lib/inference-timing.js"
+    },
     "./motion-provider": {
       "types": "./lib/motion-provider.d.ts",
       "default": "./lib/motion-provider.js"

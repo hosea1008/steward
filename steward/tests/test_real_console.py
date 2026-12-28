@@ -24,6 +24,9 @@ def config():
     lambda c: c.update(stale_after_s=c['health_interval_s']),
     lambda c: c['cameras'][0].update(snapshot_url='file:///etc/passwd'),
     lambda c: c['cameras'][0].update(snapshot_url='http://user:secret@localhost/frame'),
+    lambda c: c['third_camera'].update(stream_url='file:///stream'),
+    lambda c: c['third_camera'].update(fps=True),
+    lambda c: c['cameras'][0].update(id='third'),
     lambda c: c['arms'][0].update(device='../can0'),
     lambda c: c['cameras'].append(deepcopy(c['cameras'][0])),
     lambda c: c.update(cameras=[]),
@@ -132,13 +135,32 @@ def wait_for(predicate):
     raise AssertionError('observable state did not arrive')
 
 
+def test_mjpeg_reads_each_frame_id_once_and_rejects_a_truncated_part():
+    stop = threading.Event()
+    def part(frame_id, body=b'\xff\xd8jpeg\xff\xd9'):
+        return (f'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 8\r\n'
+                f'X-Frame-Id: {frame_id}\r\n\r\n').encode() + body + b'\r\n'
+    data = part(1) + part(1) + part(2) + part(3, b'bad')
+    source = JsonServer({('GET', '/stream'): lambda q, b: Binary(
+        data, 'multipart/x-mixed-replace; boundary=frame')}, port=0).start()
+    try:
+        frames = adapters.mjpeg_frames(source.url+'/stream', 1, stop)
+        assert next(frames) == next(frames) == b'\xff\xd8jpeg\xff\xd9'
+        with pytest.raises(ValueError, match='不完整'):
+            next(frames)
+    finally:
+        source.stop()
+
+
 def test_http_connect_live_frames_health_loss_and_disconnect(monkeypatch):
     from urllib.request import urlopen
     healthy = threading.Event()
     healthy.set()
+    third = dict(running=True, topics={'third': True}, age_ms=5, width=1280, height=720, fps=30)
     jpeg = b'\xff\xd8fixture\xff\xd9'
     source = JsonServer({
         ('GET', '/status'): lambda q, b: {'topics': {k: healthy.is_set() for k in ('f', 'l', 'r')}},
+        ('GET', '/third'): lambda q, b: third,
         ('GET', '/snapshot'): lambda q, b: Binary(jpeg, 'image/jpeg'),
         ('GET', '/ego/summary'): lambda q, b: {'mode': 'fake', 'ready': True},
     }, port=0).start()
@@ -146,6 +168,8 @@ def test_http_connect_live_frames_health_loss_and_disconnect(monkeypatch):
     try:
         value = config()
         value.update(camera_status_url=source.url+'/status', runtime_url=source.url, health_interval_s=.2)
+        value.pop('materials_url', None)
+        value['third_camera']['status_url'] = source.url+'/third'
         for camera in value['cameras']:
             camera['snapshot_url'] = source.url+'/snapshot'
         monkeypatch.setitem(service.BOOT_ADAPTERS, value['model'], lambda cfg, emit: [])
@@ -156,6 +180,15 @@ def test_http_connect_live_frames_health_loss_and_disconnect(monkeypatch):
         assert call('GET', http.url+'/api/state')['phase'] == 'idle'
         result = call('POST', http.url+'/api/connect', {'id': value['id']})
         wait_for(lambda: all(camera['live'] for camera in c.state()['cameras']) and len(c.state()['cameras']) == 3)
+        def third_device():
+            return next(d for d in c.state()['devices'] if d['id'] == 'third')
+        wait_for(lambda: third_device()['status'] == 'online')
+        assert third_device()['detail'] == '1280×720 · 30 FPS'
+        third['age_ms'] = 6000
+        wait_for(lambda: third_device()['status'] == 'unavailable')
+        assert all(camera['live'] for camera in c.state()['cameras'])
+        third['age_ms'] = 10
+        wait_for(lambda: third_device()['status'] == 'online')
         with urlopen(http.url+f"/api/camera/frame?id=head&generation={result['generation']}") as response:
             assert response.read() == jpeg
             assert response.headers['Cache-Control'] == 'no-store'
@@ -199,6 +232,8 @@ def test_console_routes_only_operator_messages_and_stops_agent_before_unload(mon
             calls.append(('context', text, previous))
             return {'task_context': text}
     value = config()
+    value.pop('third_camera', None)
+    value.pop('materials_url', None)
     monkeypatch.setitem(service.BOOT_ADAPTERS, value['model'], lambda cfg, emit: [])
     monkeypatch.setattr(Console, '_camera', lambda self, camera: self.cancel.wait())
     monkeypatch.setattr(Console, '_health', lambda self, config: None)

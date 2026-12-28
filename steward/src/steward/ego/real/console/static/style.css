@@ -305,6 +305,10 @@ main {
   font-size:11px;
   color:var(--muted);
 }
+.camera-link {
+  margin-left:10px;
+  color:var(--gt);
+}
 .configuration {
   margin-top:12px;
   font-size:12px;

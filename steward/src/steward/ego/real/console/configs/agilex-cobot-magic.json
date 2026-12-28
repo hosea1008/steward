@@ -2,7 +2,14 @@
   "id": "agilex-cobot-magic",
   "name": "Agilex Cobot Magic",
   "model": "agilex-cobot-magic",
-  "description": "移动底盘 · 升降柱 · 双 Piper 机械臂 · 三路 RGB 相机",
+  "description": "移动底盘 · 升降柱 · 双 Piper 机械臂 · 三路机载相机和第三人称相机",
+  "third_camera": {
+    "name": "第三人称相机 · Logitech C920",
+    "stream_url": "http://192.168.8.151:5000/api/camera/stream",
+    "snapshot_url": "http://192.168.8.151:5000/api/camera/snapshot/third",
+    "status_url": "http://192.168.8.151:5000/api/camera/status",
+    "fps": 30
+  },
   "camera_status_url": "http://127.0.0.1:5000/api/camera/status",
   "cameras": [
     {

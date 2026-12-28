@@ -11,6 +11,7 @@ from steward.net import HttpError
 from steward.world.chat import ChatConfig, HarnessChat, _Agent, load_env_file
 from ..arm_pose import PoseStream
 from ..motion import Motion
+from ..observation import providers
 from ..token_usage import TokenUsage
 from .skills import SkillCatalog
 from .recording import Recorder
@@ -30,10 +31,10 @@ SYSTEM_PROMPT = """你是 Steward 真机 Ego Harness，负责高效完成操作�
 
 真机约束
 - 确定目标后再做准备动作。单独要求后退等方向但没有给出距离、时长或目标时，报告缺项，不移动也不归零。特例距离仅适用于对应场景。
-- 移动底盘或操作升降柱前双臂必须归零。若归零后未动臂则复用。仅两个持物例外，均须先结束 WAM。一是执行入框组合，二是大件夹稳且远端仍搭在源箱边沿或留在箱内时保持夹紧后退一次，名义距离 40 cm。arms_zero 默认开爪，持物勿误松。load_arms_position 会移动双臂，姿态可查 list_arms_positions，单控夹爪用 control_gripper。
+- 移动底盘或操作升降柱前双臂必须归零。若归零后未动臂则复用。仅两个持物例外，均须先结束 WAM。一是执行入框组合，二是大件夹稳且远端仍搭在源箱边沿或留在箱内时保持夹紧后退一次，名义距离 50 cm（0.2 m/s，持续 2.5 秒）。arms_zero 默认开爪，持物勿误松。load_arms_position 会移动双臂，姿态可查 list_arms_positions，单控夹爪用 control_gripper。
 - 遵守任务上下文的升降柱最低高度，升降柱归零须明确要求。homed_this_boot 表示本次主机开机后已成功归零，电机未单独断电且反馈正常时可用绝对高度。unverified 表示缺少记录，不等于故障。
 - 操作员叫停立即结束本轮，紧急危险用 body_stop。设备故障、禁动或控制状态未知时不得强行动作或自动清故障。清故障须本次明确授权、停稳并检查确认。可继续只读排查。
-- 库房取料按本轮任务上下文执行，抓取前加载 factory-wam-operation。WAM 运行期间持续监控，不结束会话。监控反复报错时换方法核实，避免空转。疑似滑脱或多抓先核实去向。未确认持物不下放，剩余需求不明不补抓。"""
+- 库房取料按本轮任务上下文执行，抓取前加载 factory-wam-operation。WAM 运行期间持续监控，不结束会话。取料时确认抓稳就立即调用 wam_finish，不等 WAM 自行放料。监控反复报错时换方法核实，避免空转。疑似滑脱或多抓先核实去向。未确认持物不下放，剩余需求不明不补抓。"""
 
 MAX_CONTEXT_CHARS = 64000
 BRIEF = (
@@ -73,7 +74,8 @@ class RealChat(HarnessChat):
             {'insert': [
                 {'id': 'steward-motion-runtime', 'name': '@steward/dsh-tool-ego-real/motion-provider',
                  'config': {'endpoint': motion.http.url, 'token': motion.token, 'timeoutMs': 650000, 'monitoring': True}},
-                {'id': 'steward-motion-tools', 'name': '@steward/dsh-tool-ego-real/motion'},
+                {'id': 'steward-motion-tools', 'name': '@steward/dsh-tool-ego-real/motion',
+                 'config': {'localVision': 'local' in providers()}},
             ]},
             {'id': 'tools', 'config': {'mode': 'native'}},
             {'id': 'repeat-tool-reminder', 'config': {'exclude': [
@@ -93,6 +95,9 @@ class RealChat(HarnessChat):
                 'baseURL': os.environ.get('DEEPSEEK_BASE_URL', 'https://api.deepseek.com'),
                 'apiKeyEnv': 'DEEPSEEK_API_KEY'}}}},
         ]
+        if self.recorder.turn:
+            rows.append({'insert': [{'id': 'steward-inference-timing',
+                                     'name': '@steward/dsh-tool-ego-real/inference-timing'}]})
         return '\n'.join('- ' + json.dumps(row, ensure_ascii=False) for row in rows) + '\n'
 
     def close(self):
@@ -130,6 +135,8 @@ class RealChat(HarnessChat):
             event = json.loads(line)
         except json.JSONDecodeError:
             return last_text
+        if event.get('type') == 'steward_inference' and self.recorder.turn:
+            self.recorder.turn.inference(event)
         if event.get('type') == 'tool_result':
             with self._lock:
                 for entry in reversed(self._entries):

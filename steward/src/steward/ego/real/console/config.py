@@ -62,6 +62,15 @@ def validate(value: dict) -> dict:
             _text(camera.get(field), f'camera.{field}')
         for field in ('stream_url', 'snapshot_url'):
             _url(camera.get(field), f'camera.{field}')
+    if 'third_camera' in value:
+        third = value['third_camera']
+        if not isinstance(third, dict) or 'third' in seen:
+            raise ValueError('third_camera 需要独立配置，不能与机载相机共用 third ID')
+        _text(third.get('name'), 'third_camera.name')
+        for field in ('stream_url', 'snapshot_url', 'status_url'):
+            _url(third.get(field), f'third_camera.{field}')
+        if type(third.get('fps')) is not int or not 1 <= third['fps'] <= 60:
+            raise ValueError('third_camera.fps 必须为 1–60 的整数')
     if "arm_pose" in value:
         validate_geometry(value["arm_pose"])
     arms = value.get('arms')

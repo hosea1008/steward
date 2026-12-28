@@ -9,7 +9,7 @@ description: 真机组合技能目录。需要固定流程时按名称选择，�
 
 ## 将右爪持有的物体放入本体采集框
 
-仅在右爪仍持有目标物时执行。物料已掉进采集框或右爪已空时跳过整个组合。这是持物升降特例，WAM 结束后无需先归零。按实际持物大小与悬垂范围选择一项。小物体调用 `run_composite_skill(name="place_small_in_bin")`，大物体调用 `run_composite_skill(name="place_large_in_bin")`。升降柱保持 150 mm 目标高度，禁止追加升降或执行 `home`。按任务上下文计数，开爪指令本身不证明物料已入框。
+仅在右爪仍持有目标物时执行。物料已掉进采集框或右爪已空时跳过整个组合。这是持物升降特例，WAM 结束后无需先归零。按实际持物大小与悬垂范围选择一项。小物体调用 `run_composite_skill(name="place_small_in_bin")`，大物体调用 `run_composite_skill(name="place_large_in_bin")`。升降柱保持 150 mm 目标高度，禁止追加升降或执行 `home`。按任务上下文计数。组合成功时，`release_verified=false` 表示工具未检测松爪结果，无需因此复查。
 
 ### 小物体
 

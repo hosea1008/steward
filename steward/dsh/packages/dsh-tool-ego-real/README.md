@@ -2,6 +2,8 @@
 
 The default export and `./provider` implement the workstation admission API used by the native `ego-real` profile. `./motion` registers `query_locations`, `query_materials`, `run_composite_skill`, `get_navigation_state`, `navigate_to_pose`, `move_for_duration`, `get_lift_state`, `lift_move`, `wam_operate`, `arms_zero`, `control_gripper`, `record_arms_position`, `list_arms_positions`, `load_arms_position`, `clear_motion_fault`, `ego_state` and `body_stop` for the real console's native overlay. The model calls existing tools directly; registrations use the normal guarded tool pipeline and are disposed with their plugin.
 
+For recorded turns only, the console loads `./inference-timing` to timestamp main agent model streams. The private JSON subprocess emits one `steward_inference` start per attempt and a terminal status when the stream closes. The attempt number resets with the turn. These events contain no prompt or response content and do not enter the model context or DSH session log.
+
 The console overlay loads `./motion-provider` as the `ctx.ego` provider and `./motion` as its tool consumer. Only the provider receives `endpoint`, a private `token`, and `timeoutMs`; the tool plugin has no connection configuration. The provider exposes the optional `EgoMaterials`, `EgoMotion`, `EgoNavigation` and `EgoManipulation` interfaces declared in `@steward/dsh-ego`, plus cached `summary` and turn-scoped `stop`. It reuses the Ego HTTP client base, but Motion does not implement the base client's other Ego API endpoints. The overlay disables the workstation provider and tools and does not load the simulation bundle. A provider registration alone exposes no model tools.
 
 The console owns the loopback Motion runtime and passes connection settings in its per-turn overlay; neither the token nor device credentials are model parameters. Request aborts close the HTTP call, allowing the runtime to cancel the operation. An ambiguous transport failure must not be retried automatically. Tool results contain an execution `state`; the agent must check it before continuing dependent actions. The Motion runtime and the workstation Runtime remain separate execution owners; using `ctx.ego` does not merge their locks, jobs or control leases.
@@ -59,13 +61,15 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 ## 任务监控和观测
 
+控制台根据 `observation.providers()` 设置工具插件的 `localVision`，默认关闭。`monitor_manage` 和 `analyze_scene` 共用视觉后端列表，仅在启用时向模型提供 `local`。事件监控 `events` 只用于 `monitor_manage`。
+
 真机控制台通过 provider 配置 `monitoring: true` 开启可选的 `ctx.ego.monitoring`。新增操作先在 `@steward/dsh-ego` 的 `MonitorRequests` 声明参数，再在 [motion.ts](src/motion.ts) 的 `registerMonitoring` 注册工具。provider 将操作名、参数和取消信号转交给私有 `/monitor`。Python [monitoring.py](../../../src/steward/ego/real/monitoring.py) 管理任务内的事件、策略和观察线程，`TOOLS` 列表供页面展示。模型工具、运行时校验、页面文案、模拟设备测试和会话快照需同步更新。
 
 `observe_robot` 和 `analyze_scene` 共用相机选择和回看参数。传 `lookback_s` 指定距当前的秒数，或传本轮的 `event_id` 与可选的 `offset_s`。两者都不传时读取最新画面。各路实际缓存范围由 `monitor_capabilities.lookback_ranges` 提供。历史画面只反映采样时的情况。
 
 `observe_robot` 和 `monitor_wait` 共用 `ctx.ego.monitoring` 的姿态选项。传 `include_arm_state: true` 获取只读关节反馈与空间描述，传 `include_arm_render: true` 附上同一采样的四视图骨架。请求姿态时仅在显式指定 `cameras` 后附上实拍画面。DSH attachments 保存最多三张当前相机图和一张骨架图。`monitor_wait` 指定 WAM 操作 ID 和头部相机时可在前面附加最多三张头部历史图，总计最多七张。图片顺序与 `frames` 一致，历史图标有 `kind=history`。仅请求状态无需图像输入能力。字段、坐标及限制见[实时双臂姿态](../../../src/steward/ego/real/console/README.md#实时双臂姿态)。
 
-主 Agent 在同一回合中消费事件。操作 ID 仅对当前回合的当前操作有效。`wam_start` 复用同步工具的参数、驱动校验和运动互斥锁。启动请求返回之后，异步操作由当前回合持有。停止策略和视觉后端配置见[真机控制台](../../../src/steward/ego/real/console/README.md#任务监控)。
+主 Agent 在同一回合中消费事件。`right_arm_retracted_down` 提醒主 Agent 立即检查头部和右腕画面，确认抓稳后请求结束 WAM。姿态事件不证明抓取成功，不直接控制设备。操作 ID 仅对当前回合的当前操作有效。`wam_start` 复用同步工具的参数、驱动校验和运动互斥锁。启动请求返回之后，异步操作由当前回合持有。停止策略和视觉后端配置见[真机控制台](../../../src/steward/ego/real/console/README.md#任务监控)。
 
 ## WAM 和双臂归零
 
