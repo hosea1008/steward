@@ -10,6 +10,7 @@ import time
 from steward.net import HttpError
 from steward.world.chat import ChatConfig, HarnessChat, _Agent, load_env_file
 from ..arm_pose import PoseStream
+from ..drivers.alarm_light import AlarmLight
 from ..motion import Motion
 from ..observation import providers
 from ..token_usage import TokenUsage
@@ -37,6 +38,9 @@ SYSTEM_PROMPT = """你是 Steward 真机 Ego Harness，负责高效完成操作�
 - 操作员叫停立即结束本轮，紧急危险用 body_stop。设备故障、禁动或控制状态未知时不得强行动作或自动清故障。清故障须本次明确授权、停稳并检查确认。可继续只读排查。
 - 库房取料按本轮任务上下文执行，抓取前加载 factory-wam-operation。WAM 运行期间持续监控，不结束会话。取料时确认抓稳就立即调用 wam_finish，不等 WAM 自行放料。监控反复报错时换方法核实，避免空转。疑似滑脱或多抓先核实去向。未确认持物不下放，剩余需求不明不补抓。"""
 
+ALARM_PROMPT = """
+- 操作员的灯光、蜂鸣指令或测试本身就是完整任务，直接调用一次 set_alarm_light，无需查状态、故障或理由。「红灯闪烁」用 red_flash，「蜂鸣器报警」用 buzzer，「红灯闪烁+报警」用 red_flash_buzzer。「停止报警」用 off。手动闪烁或蜂鸣持续 6 秒，单独红黄常亮和全关持续 10 秒，无需等待。
+- 控制台自动管理空闲绿灯常亮、任务中绿闪、动作执行中黄闪，无需调用工具。没有操作员灯控指令时，仅在总结本轮确认必须人工到场处理时，结束动作后、最终回复前调用一次 set_alarm_light(mode="attention", reason="具体问题和需要人工做什么")，红闪加蜂鸣 6 秒。抓空、重试、故障或人工停止本身不触发报警。"""
 MAX_CONTEXT_CHARS = 64000
 BRIEF = (
     '当前真机为 {name}。依据本轮指令和最新任务上下文自主执行。'
@@ -50,6 +54,8 @@ class RealChat(HarnessChat):
     def __init__(self, config, motion, home, env_file):
         super().__init__(None, lambda: '')
         self.skills = SkillCatalog()
+        self.alarm_light = getattr(motion, 'alarm_light', None)
+        self.system_prompt = SYSTEM_PROMPT + (ALARM_PROMPT if self.alarm_light else '')
         self.thinking = SessionThinking(home)
         self.recorder = Recorder(home, config, self.thinking, self.skills, motion)
         self.thinking_level = 'low'
@@ -74,7 +80,8 @@ class RealChat(HarnessChat):
             {'id': 'steward-real-tools', 'disabled': True},
             {'insert': [
                 {'id': 'steward-motion-runtime', 'name': '@steward/dsh-tool-ego-real/motion-provider',
-                 'config': {'endpoint': motion.http.url, 'token': motion.token, 'timeoutMs': 650000, 'monitoring': True}},
+                 'config': {'endpoint': motion.http.url, 'token': motion.token, 'timeoutMs': 650000,
+                            'monitoring': True, 'alarmLight': self.alarm_light is not None}},
                 {'id': 'steward-motion-tools', 'name': '@steward/dsh-tool-ego-real/motion',
                  'config': {'localVision': 'local' in providers()}},
             ]},
@@ -88,7 +95,7 @@ class RealChat(HarnessChat):
             {'id': 'ptc-runtime', 'disabled': True},
             {'id': 'workflow-ptc', 'disabled': True},
             {'id': 'system-prompt', 'config': {'includeHarnessIdentity': False,
-                                             'personaPrefix': SYSTEM_PROMPT}},
+                                             'personaPrefix': self.system_prompt}},
             {'id': 'agent-default-model', 'config': {'provider': 'deepseek', 'model': 'deepseek-flash'}},
             {'id': 'llm-pi-ai', 'config': {'providers': {'deepseek': {
                 'reasoning': self.thinking_level,
@@ -125,6 +132,8 @@ class RealChat(HarnessChat):
         entry = super()._add(agent, role, text, **extra)
         if role == 'user':
             self.recorder.number += 1
+            if self.alarm_light:
+                self.alarm_light.automatic('task')
         if self.recorder.turn:
             self.recorder.turn.entries.append(entry)
         return entry
@@ -223,8 +232,14 @@ class RealChat(HarnessChat):
         try:
             super()._run(agent, payload, first)
         finally:
-            if recording:
-                self.recorder.finish(agent.session_id)
+            try:
+                if recording:
+                    self.recorder.finish(agent.session_id)
+            finally:
+                with self._lock:
+                    # HarnessChat may already have accepted the next turn.
+                    if self.alarm_light and not agent.busy:
+                        self.alarm_light.automatic('idle')
 
 
 class ConsoleAgent:
@@ -234,6 +249,8 @@ class ConsoleAgent:
         self.motion = Motion(config, emit, enabled=motion_enabled, lift_origin_dir=home/'lift-origin')
         self.frames = self.motion.frames
         try:
+            if motion_enabled and 'alarm_light' in config:
+                self.motion.alarm_light = AlarmLight(config, emit)
             self.chat = RealChat(config, self.motion, home, env_file)
             self.chat.agents['robot'].before_turn = lambda: self.motion.begin_prepared(self.chat.skills.composites)
             if 'arm_pose' in config:
@@ -254,7 +271,7 @@ class ConsoleAgent:
                 'thinking_level': self.chat.thinking_level,
                 'token_usage': {'main': None if agent['sessionId'] else TokenUsage().snapshot(),
                                 'monitor': self.motion.monitor_tokens.snapshot()},
-                'system_prompt': SYSTEM_PROMPT, 'operator_brief': self.chat.agents['robot'].brief,
+                'system_prompt': self.chat.system_prompt, 'operator_brief': self.chat.agents['robot'].brief,
                 'task_context': self.chat.context(), 'skills': self.chat.skills.summaries()}
 
     def set_context(self, text, previous):

@@ -111,6 +111,11 @@ class Console:
                     reader.start()
                 if self.agent_factory:
                     self.agent = self.agent_factory(config, self.emit)
+                    light = getattr(getattr(self.agent, 'motion', None), 'alarm_light', None)
+                    if light:
+                        status, detail = light.status
+                        self.devices.append(dict(id='alarm_light', name='虹明串口报警灯', address=light.port,
+                                                 status=status, detail=detail))
                     server = self._wam_server(config)
                     if server:
                         self.agent.motion.wam_server_status = server.status
@@ -156,7 +161,7 @@ class Console:
             for i, device in enumerate(self.devices):
                 if device['id'] == identifier and (device['status'], device['detail']) != (status, detail):
                     self.devices[i] = dict(device, status=status, detail=detail)
-                    self.emit('DEBUG' if status == 'online' else 'WARNING', identifier,
+                    self.emit('DEBUG' if status in ('online', 'available') else 'WARNING', identifier,
                               device.get('name', identifier), self.devices[i])
 
     def _third_health(self, config):
@@ -235,6 +240,9 @@ class Console:
             self.cancel.wait(config['health_interval_s'])
 
     def _health(self, config):
+        light = getattr(getattr(self.agent, 'motion', None), 'alarm_light', None)
+        if light:
+            self._device_health('alarm_light', *light.status)
         server = self._wam_server(config)
         if server:
             self._device_health('wam', *server.status())

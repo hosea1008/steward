@@ -182,6 +182,23 @@ export interface EgoManipulation {
   zeroArms(request: ArmsZeroRequest, signal?: AbortSignal): Promise<JsonObject>
 }
 
+/** Manual signals and the separate end-of-task intervention request. */
+export const alarmLightModes = [
+  'green', 'green_flash', 'yellow', 'yellow_flash', 'red', 'red_flash', 'buzzer_on', 'buzzer',
+  'green_buzzer', 'green_flash_buzzer', 'yellow_buzzer', 'yellow_flash_buzzer', 'red_buzzer', 'red_flash_buzzer',
+  'off', 'idle', 'running', 'attention',
+] as const
+
+/** Optional operator signal independent of the robot motion fault latch. */
+export interface EgoAlarmLight {
+  /** Send one signal. A successful write cannot confirm physical output.
+   * @param request - signal preset and the intervention reason for attention.
+   * @param signal - cancels pending work, without reversing an already sent alert.
+   * @returns The write outcome and the alert duration, if applicable.
+   */
+  set(request: { mode: typeof alarmLightModes[number], reason?: string }, signal?: AbortSignal): Promise<JsonObject>
+}
+
 /** Read-only warehouse lookup, independent of motion permissions. */
 export interface EgoMaterials {
   /** Look up warehouse locations independently of stock or material assignments.
@@ -487,6 +504,8 @@ export class EgoError extends Error {
 export abstract class EgoService extends Service {
   /** Present only when the provider supports parameterized motion; consumers must check before registration. */
   readonly motion?: EgoMotion
+  /** Present only when a writable operator indicator is configured. */
+  readonly alarmLight?: EgoAlarmLight
   /** Present only on providers offering live warehouse queries. */
   readonly materials?: EgoMaterials
   /** Present only when the provider supports read-only navigation telemetry. */

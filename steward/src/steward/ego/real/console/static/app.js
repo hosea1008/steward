@@ -191,6 +191,7 @@ function renderChatHint(agent) {
   node.hidden = !node.childNodes.length;
 }
 const toolLabels = new Map(Object.entries({
+  set_alarm_light: 'toolAlarmLight',
   run_composite_skill: 'toolComposite', move_for_duration: 'toolTimedMove', wam_operate: 'toolWam', arms_zero: 'toolArmsZero',
   navigate_to_pose: 'toolNavigate', lift_move: 'toolLift', get_lift_state: 'toolLiftState', control_gripper: 'toolGripper',
   list_arms_positions: 'toolListArms', record_arms_position: 'toolRecordArms', load_arms_position: 'toolLoadArms',
@@ -410,6 +411,9 @@ function toolPurpose(entry) {
   const parts = [t(label)];
   if (parts[0] === name) return '';
   switch (name) {
+    case 'set_alarm_light':
+      parts.push(t('alarmMode_' + args.mode));
+      break;
     case 'query_locations':
       if (Array.isArray(args.location_codes)) parts.push(args.location_codes.join('、'));
       if (args.count_only) parts.push(t('locationCount'));

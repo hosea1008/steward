@@ -18,6 +18,7 @@ os.environ.pop('STEWARD_LOCAL_VLM_BASE_URL', None)
 os.environ.pop('STEWARD_LOCAL_VLM_MODEL', None)
 motion = SimpleNamespace(http=SimpleNamespace(url=endpoint), token='fixture-token', begin=lambda: None, stop=lambda: None)
 motion.poses = None
+motion.alarm_light = SimpleNamespace(automatic=lambda mode: None)
 motion.monitor_tokens = TokenUsage()
 chat = RealChat({'id': 'fixture-robot', 'name': 'Fixture robot'}, motion, Path(home), Path(home)/'absent.env')
 source=Path(home)/'editable-skills'

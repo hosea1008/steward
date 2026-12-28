@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.2-alpha.2/steward-wam-recordings/guide.md
+/:
+  en: b58cc996a24fe6a0
+  zh: 6380f4d9290404f2
+/read-wam-segments-from-full-turn-videos:
+  en: 6b849f62e278eadd
+  zh: a4e201af79642cee
+/read-wam-segments-from-full-turn-videos/change:
+  en: 6e54618e3da20fa6
+  zh: 9dd0299fd06eaccd
+/read-wam-segments-from-full-turn-videos/migration:
+  en: ba023f812022ddba
+  zh: 91c86d2b94df61ee

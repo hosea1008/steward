@@ -11,7 +11,7 @@ import { promisify } from 'node:util'
 import { launchProfile } from './profile-test.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
-const toolNames = ['query_locations', 'query_materials', 'arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_lift_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'run_composite_skill', 'skill', 'wam_operate', 'monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait', 'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish'].sort()
+const toolNames = ['set_alarm_light', 'query_locations', 'query_materials', 'arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_lift_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'run_composite_skill', 'skill', 'wam_operate', 'monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait', 'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish'].sort()
 const jpeg = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAgACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ/AAAAAAAB//9k='
 // Two legal JPEG comment segments approximate the deployed camera size without storing photos.
 function cameraFrame(batch) {
@@ -110,6 +110,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.match(system, /不例行追问现场安全/)
       assert.match(system, /执行中不询问/)
       assert.match(system, /操作员下达指令后不会再回复/)
+      assert.match(system, /直接调用一次 set_alarm_light.*红灯闪烁.*red_flash.*蜂鸣器报警.*buzzer.*red_flash_buzzer/)
       assert.match(system, /避免重复查询/)
       assert.match(system, /自主选用、组合和重试/)
       assert.match(system, /优先当前工具反馈和实时状态/)
@@ -291,6 +292,8 @@ test('console native calls carry tool descriptions and the saved context on ever
   assert.equal(transcript.first.agents.robot.sessionId, transcript.second.agents.robot.sessionId)
   assert.notEqual(transcript.second.agents.robot.sessionId, transcript.third.agents.robot.sessionId)
   const snapshot = { thinkingByTurn: [0, 15, 17, 36].map(i => modelRequests[i].reasoning_effort || 'off'),
+    automaticLights: modelRequests[0].messages.filter(m => ['system', 'developer'].includes(m.role))
+      .map(m => m.content).join('\n').match(/控制台自动管理空闲绿灯常亮[^。]+。/)?.[0],
     recordedInferences: [transcript.first.inferences.length, transcript.second.inferences.length],
     visualHistory: [21, 22, 23].map(i => {
       const history = JSON.stringify(modelRequests[i].messages)

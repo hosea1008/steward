@@ -14,6 +14,10 @@ The [console guide](../../../src/steward/ego/real/console/README.md) owns deploy
 
 Build with `pnpm --dir steward/dsh run build` from the repository root. The recorded `test/ego-motion.test.mjs` scenario runs the production overlay against mock model and motion endpoints; `test/ego-motion-service.test.mjs` checks provider substitution, missing capabilities, cancellation and registration disposal; `test/ego-real.test.mjs` covers the separate workstation path.
 
+## 串口报警灯
+
+真机配置启用报警灯且允许设备写入时，provider 提供 `ctx.ego.alarmLight.set` 并注册 `set_alarm_light`。私有 `/alarm-light` 路由与自动任务指示共用 [串口驱动](../../../src/steward/ego/real/drivers/alarm_light.py)。操作员指定的灯光、蜂鸣或组合指令直接选用 `mode`，例如 `red_flash_buzzer`。只有主 Agent 总结任务时自主申请人工介入才用 `attention` 并给出 `reason`。成功仅表示写入串口，详见[模式表与自动恢复规则](../../../src/steward/ego/real/console/README.md#虹明-usb-串口报警灯)。
+
 ## 添加真机工具的流程
 
 用现有工具组成任务规程时，优先添加 [Harness skill](../dsh-bundle-ego-real/README.md#添加真机-skill)。技能自动进入真机技能目录，不应为了展示规程而再注册一个同名运动工具。

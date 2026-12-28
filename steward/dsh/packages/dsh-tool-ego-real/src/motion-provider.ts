@@ -1,7 +1,7 @@
 /** Console Motion HTTP adapter for ctx.ego; registering a provider does not register model tools. */
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import type { EgoMaterials, EgoManipulation, EgoMonitoring, EgoMotion, EgoNavigation, JsonObject } from '@steward/dsh-ego'
+import type { EgoAlarmLight, EgoMaterials, EgoManipulation, EgoMonitoring, EgoMotion, EgoNavigation, JsonObject } from '@steward/dsh-ego'
 import { EgoRuntimeClient, type Config as EgoClientConfig } from '@steward/dsh-ego-runtime-client'
 import { baseUrl, requestJson } from '@steward/http-json'
 
@@ -9,12 +9,13 @@ import { baseUrl, requestJson } from '@steward/http-json'
 export interface Config extends EgoClientConfig {
   token: string
   monitoring?: boolean
+  alarmLight?: boolean
 }
 
 export const name = 'steward-ego-motion-provider'
 export const Config: z<Config> = z.intersect([
   EgoRuntimeClient.Config,
-  z.object({ token: z.string().required(), monitoring: z.boolean().default(false) }),
+  z.object({ token: z.string().required(), monitoring: z.boolean().default(false), alarmLight: z.boolean().default(false) }),
 ])
 
 /** Publish the robot service for the console's native motion tools.
@@ -31,6 +32,7 @@ export function apply(ctx: Context, config: Config): void {
 class MotionClient extends EgoRuntimeClient {
   readonly manipulation: EgoManipulation
   declare readonly monitoring?: EgoMonitoring
+  declare readonly alarmLight?: EgoAlarmLight
   readonly motion: EgoMotion
   readonly materials: EgoMaterials
   readonly navigation: EgoNavigation
@@ -45,6 +47,11 @@ class MotionClient extends EgoRuntimeClient {
     super(ctx, config)
     this.endpoint = endpoint
     this.token = config.token
+    if (config.alarmLight) {
+      this.alarmLight = {
+        set: (request, signal) => this.request('/alarm-light', { arguments: request }, signal),
+      }
+    }
     if (config.monitoring) {
       this.monitoring = (tool, args, signal) => this.request('/monitor', { tool, arguments: args }, signal)
     }

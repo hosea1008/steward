@@ -88,7 +88,7 @@
   "request_timeout_s": 2,
   "stale_after_s": 5,
   "alarm_light": {
-    "port": "/dev/serial/by-path/pci-0000:00:14.0-usb-0:6.1:1.0-port0"
+    "port": "/dev/serial/by-path/pci-0000:00:14.0-usb-0:5:1.0-port0"
   },
   "lift": {
     "port": "/dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0-port0",

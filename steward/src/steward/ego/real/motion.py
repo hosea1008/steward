@@ -17,6 +17,7 @@ from . import composite, monitoring, observation
 from .token_usage import TokenUsage
 from .lift_origin import LiftOrigin
 from .drivers import arm_position, arm_restore, arm_zero, materials
+from .drivers.alarm_light import TOOL_MODES
 from .drivers.navigation import (Navigation, NavigationError, LINEAR_SPEED_M_S, ANGULAR_SPEED_RAD_S,
                                  MAX_LINEAR_SPEED_M_S, MAX_ANGULAR_SPEED_RAD_S)
 from .drivers.lift import LiftController, LiftError
@@ -85,6 +86,7 @@ class Motion:
         self.wam_recorder = None
         self.wam_server_status = None
         self.alarm_light = None
+        self.attention_requested = False
         self.reading_lift = False
         self.lift_origin = LiftOrigin(config, lift_origin_dir, emit)
         self.navigation_factory, self.lift_factory = navigation_factory, lift_factory
@@ -166,8 +168,8 @@ class Motion:
     def set_alarm_light(self, args, peer_gone=lambda: False):
         """Signal independently of fault locks. Never infer an alarm from a failed motion."""
         if (not isinstance(args, dict) or args.keys() - {'mode', 'reason'}
-                or args.get('mode') not in ('idle', 'running', 'attention')):
-            raise HttpError(400, '报警灯模式应为 idle、running 或 attention')
+                or args.get('mode') not in TOOL_MODES):
+            raise HttpError(400, '报警灯模式应为 ' + '、'.join(TOOL_MODES))
         reason = args.get('reason', '')
         if not isinstance(reason, str) or len(reason) > 500 or (args['mode'] == 'attention' and not reason.strip()):
             raise HttpError(400, '人工介入报警需要说明原因，最多 500 字')
@@ -179,6 +181,10 @@ class Motion:
                 raise HttpError(409, '当前任务已结束')
             if self.active:
                 raise HttpError(409, '请先结束当前动作，再发送报警灯指令')
+            if args['mode'] == 'attention':
+                if self.attention_requested:
+                    return dict(state='failed', error='本轮已请求过人工介入，不重复鸣响')
+                self.attention_requested = True
             self.readers[cancelled] = done
             result = self.alarm_light.request(args['mode'], lambda: cancelled.is_set() or peer_gone())
         try:
@@ -446,6 +452,7 @@ class Motion:
             if self.task:
                 raise HttpError(409, '上一个任务尚未结束')
             self.task = monitoring.Task(self.config, self.frames, self.poses, monitor_tokens=self.monitor_tokens)
+            self.attention_requested = False
             self.composites = composites or {}
             self.accepting = True
             self.operator_stop.clear()
@@ -517,6 +524,8 @@ class Motion:
     def _drive(self, tool, args, target, peer_gone, task=None):
         result = None
         cancelled = lambda: self.cancel.is_set() or peer_gone()
+        # One reservation spans a whole composite or background WAM operation.
+        light = self.alarm_light
         recorder = self.wam_recorder if tool == 'wam_operate' else None
         if recorder:
             try:
@@ -524,6 +533,8 @@ class Motion:
             except Exception as exc:
                 recorder.errors.append(f'WAM 录像启动失败。{exc}')
         try:
+            if light:
+                light.automatic('motion_start')
             homing = tool == 'lift_move' and args['action'] == 'home'
             if homing:
                 if cancelled():
@@ -543,6 +554,8 @@ class Motion:
         except Exception as exc:
             result = {'state': 'failed', 'error': str(exc), 'physical_result': 'unknown'}
         finally:
+            if light:
+                light.automatic('motion_end')
             if recorder:
                 try:
                     recorder.wam_ended(result)

@@ -4,7 +4,7 @@ import z from '@deepseek-ai/schemastery'
 import { defineTool, type InferValue } from '@deepseek-ai/dsh-tools'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-llm'
-import { wamId, type EgoMonitoring, type JsonObject } from '@steward/dsh-ego'
+import { alarmLightModes, wamId, type EgoMonitoring, type JsonObject } from '@steward/dsh-ego'
 
 export const name = 'steward-tool-ego-motion'
 export const inject = ['ego', 'tools', 'llm', 'attachments']
@@ -49,6 +49,16 @@ export function apply(ctx: Context, config: Config = {}): void {
   const materials = ego.materials
   if (!materials?.query) throw new Error('real console tools require material query support')
   if (!materials.queryLocations) throw new Error('real console tools require location query support')
+  const light = ego.alarmLight
+  if (light && !light.set) throw new Error('alarm light requires signal control support')
+  if (light) ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'set_alarm_light',
+    description: 'Execute operator light or buzzer commands directly, including tests. No fault, task review or reason needed for manual presets. Manual flashing, buzzer and attention signals last 6 seconds. Steady red or yellow without sound and off last 10 seconds. Task indication then resumes. Only use attention autonomously for necessary human intervention at final review. Success means sent, without device confirmation.',
+    parameters: {
+      mode: { type: 'string', required: true, enum: alarmLightModes, description: 'green/yellow/red 绿/黄/红常亮，后缀 _flash 闪烁，再加 _buzzer 同步蜂鸣。例：red_flash 只红闪，red_flash_buzzer 红闪加报警，red_buzzer 红灯常亮加长鸣。buzzer 单独间歇报警，buzzer_on 单独长鸣，off 全关。idle 同 green，running 同 yellow_flash。attention 仅用于自主申请人工介入。' },
+      reason: { type: 'string', description: 'Only for attention, required. Describe the unresolved issue and necessary human action, up to 500 characters.' },
+    }, output, execute: async (args, exec) => json(await light.set(args, exec.signal)),
+  })))
   if (ego.monitoring) registerMonitoring(ctx, ego.monitoring, config.localVision === true)
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'query_locations',

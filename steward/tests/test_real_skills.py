@@ -246,6 +246,7 @@ def test_new_combo_from_http_uses_next_turn_snapshot_without_reconnecting(tmp_pa
 
     cfg = dict(load_configs(DEFAULT_CONFIG_DIR)['agilex-cobot-magic'])
     cfg.pop('arm_pose', None)
+    cfg.pop('alarm_light', None)
     calls = []
 
     class Worker:

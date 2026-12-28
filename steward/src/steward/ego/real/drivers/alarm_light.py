@@ -12,15 +12,33 @@ import time
 
 
 # Each change first clears all outputs. The controller has no documented acknowledgement.
-FRAMES = {
-    'off': bytes.fromhex('A0 00 00 A0'),
-    'idle': bytes.fromhex('A0 02 01 A3'),
-    'running': bytes.fromhex('A0 01 02 A3'),
-    'attention': bytes.fromhex('A0 07 02 A9'),
+# The combined channels synchronize the lamp and buzzer in a single command.
+_PRESETS = {
+    'green': (2, 1, '绿灯常亮'),
+    'green_flash': (2, 2, '绿灯闪烁'),
+    'yellow': (1, 1, '黄灯常亮'),
+    'yellow_flash': (1, 2, '黄灯闪烁'),
+    'red': (3, 1, '红灯常亮'),
+    'red_flash': (3, 2, '红灯闪烁'),
+    'buzzer_on': (4, 1, '蜂鸣器连续鸣响'),
+    'buzzer': (4, 2, '蜂鸣器间歇鸣响'),
+    'green_buzzer': (6, 1, '绿灯常亮和连续蜂鸣'),
+    'green_flash_buzzer': (6, 2, '绿灯闪烁和间歇蜂鸣'),
+    'yellow_buzzer': (5, 1, '黄灯常亮和连续蜂鸣'),
+    'yellow_flash_buzzer': (5, 2, '黄灯闪烁和间歇蜂鸣'),
+    'red_buzzer': (7, 1, '红灯常亮和连续蜂鸣'),
+    'red_flash_buzzer': (7, 2, '红灯闪烁和间歇蜂鸣'),
+    'off': (0, 0, '全部关闭'),
 }
-LABELS = {'idle': '绿灯常亮', 'running': '黄灯闪烁', 'attention': '红灯和蜂鸣器闪烁', 'off': '全部关闭'}
+_PRESETS['idle'] = _PRESETS['green']
+_PRESETS['running'] = _PRESETS['yellow_flash']
+_PRESETS['attention'] = (7, 2, '人工介入，红灯闪烁和间歇蜂鸣')
+FRAMES = {mode: bytes((0xA0, address, op, 0xA0 + address + op))
+          for mode, (address, op, _) in _PRESETS.items()}
+TOOL_MODES = tuple(_PRESETS)
 GAP_S = .11
-ATTENTION_S = 10
+SIGNAL_S = 6
+STEADY_S = 10
 
 
 class AlarmLight:
@@ -38,11 +56,11 @@ class AlarmLight:
         self._worker.start()
         self.automatic('idle')
 
-    def automatic(self, mode):
-        """Queue the underlying task state without cancelling an active ten-second alert."""
-        if mode not in ('idle', 'running'):
-            raise ValueError('自动指示只支持空闲和运行')
-        self._queue.put((mode, None, None))
+    def automatic(self, event):
+        """Track the operator turn and the exclusive motion independently of timed signals."""
+        if event not in ('idle', 'task', 'motion_start', 'motion_end'):
+            raise ValueError('未知的任务或动作状态')
+        self._queue.put((event, None, None))
 
     def request(self, mode, cancelled):
         """Return the completion for this exact command, without claiming hardware confirmation."""
@@ -98,18 +116,21 @@ class AlarmLight:
             self.status = ('unavailable', message)
             self.emit('ERROR', 'alarm_light', message)
             return dict(state='failed', mode=mode, error=message, physical_result='unknown')
-        message = LABELS[mode] + '指令已发送，设备无回执'
+        message = _PRESETS[mode][2] + '指令已发送，设备无回执'
         self.status = ('available', message)
         self.emit('INFO', 'alarm_light', message)
         return dict(state='succeeded', mode=mode, physical_result='unconfirmed')
 
     def _run(self):
+        task_active = moving = False
         base = 'idle'
+        override = None
         deadline = None
         try:
             while True:
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if remaining is not None and remaining <= 0:
+                    override = None
                     deadline = None
                     self._show(base)
                     continue
@@ -117,24 +138,35 @@ class AlarmLight:
                     mode, cancelled, future = self._queue.get(timeout=remaining)
                 except queue.Empty:
                     continue  # The buzzer deadline has elapsed.
-                if mode == 'off':
+                if mode == 'off' and future is None:
                     self._show('off')
                     return
                 if future is None:
-                    base = mode
+                    if mode in ('motion_start', 'motion_end'):
+                        moving = mode == 'motion_start'
+                    else:
+                        task_active = mode == 'task'
+                        if moving:
+                            continue  # A stop can end the chat before driver cleanup finishes.
+                    base = 'yellow_flash' if moving else 'green_flash' if task_active else 'idle'
                     if deadline is None:
                         self._show(base)
                     continue
                 if cancelled():
                     result = dict(state='cancelled', mode=mode)
-                elif deadline is not None:
-                    result = dict(state='failed', error='报警正在执行，不延长或提前覆盖本次报警')
+                elif override == 'attention' and mode != 'off':
+                    result = dict(state='failed', error='人工介入报警正在执行，不延长或提前覆盖本次报警')
                 else:
                     result = self._show(mode, cancelled)
-                    if mode == 'attention' and result['state'] == 'succeeded':
-                        deadline = time.monotonic() + ATTENTION_S
-                        result['duration_s'] = ATTENTION_S
+                    if result['state'] == 'succeeded':
+                        # A quick final reply must not erase the operator's signal.
+                        override = None if mode in ('idle', 'green') else mode
+                        duration = STEADY_S if mode in ('red', 'yellow', 'off') else SIGNAL_S
+                        deadline = time.monotonic() + duration if override else None
+                        if override:
+                            result['duration_s'] = duration
                     elif result['state'] == 'cancelled':
+                        override = deadline = None
                         self._show(base)
                 future.set_result(result)
         finally:

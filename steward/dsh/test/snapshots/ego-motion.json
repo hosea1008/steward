@@ -5,6 +5,7 @@
     "max",
     "high"
   ],
+  "automaticLights": "控制台自动管理空闲绿灯常亮、任务中绿闪、动作执行中黄闪，无需调用工具。",
   "recordedInferences": [
     15,
     2
@@ -584,6 +585,47 @@
         },
         "required": [
           "name"
+        ]
+      },
+      "strict": false
+    },
+    {
+      "name": "set_alarm_light",
+      "description": "Execute operator light or buzzer commands directly, including tests. No fault, task review or reason needed for manual presets. Manual flashing, buzzer and attention signals last 6 seconds. Steady red or yellow without sound and off last 10 seconds. Task indication then resumes. Only use attention autonomously for necessary human intervention at final review. Success means sent, without device confirmation.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "description": "green/yellow/red 绿/黄/红常亮，后缀 _flash 闪烁，再加 _buzzer 同步蜂鸣。例：red_flash 只红闪，red_flash_buzzer 红闪加报警，red_buzzer 红灯常亮加长鸣。buzzer 单独间歇报警，buzzer_on 单独长鸣，off 全关。idle 同 green，running 同 yellow_flash。attention 仅用于自主申请人工介入。",
+            "enum": [
+              "green",
+              "green_flash",
+              "yellow",
+              "yellow_flash",
+              "red",
+              "red_flash",
+              "buzzer_on",
+              "buzzer",
+              "green_buzzer",
+              "green_flash_buzzer",
+              "yellow_buzzer",
+              "yellow_flash_buzzer",
+              "red_buzzer",
+              "red_flash_buzzer",
+              "off",
+              "idle",
+              "running",
+              "attention"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Only for attention, required. Describe the unresolved issue and necessary human action, up to 500 characters."
+          }
+        },
+        "required": [
+          "mode"
         ]
       },
       "strict": false
