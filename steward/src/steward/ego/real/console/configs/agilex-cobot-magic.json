@@ -44,11 +44,13 @@
     {
       "id": "left",
       "name": "左机械臂",
+      "gripper_max_mm": 70,
       "device": "can_left"
     },
     {
       "id": "right",
       "name": "右机械臂",
+      "gripper_max_mm": 100,
       "device": "can_right"
     }
   ],

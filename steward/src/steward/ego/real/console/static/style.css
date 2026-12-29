@@ -898,9 +898,7 @@ footer {
 .tool-compact summary { padding: 1px 0; }
 .tool-compact + .tool-compact { margin-top: -3px; }
 #chat-hint { flex-shrink: 0; max-height: 220px; overflow: auto; }
-#chat-hint p + p, #chat-hint details { margin-top: 5px; }
-#chat-hint pre { font-size: 11px; max-width: 100%; }
-.fault-reason { color: var(--bad); }
+#chat-hint p + p { margin-top: 5px; }
 #monitor {
   flex:none;
   padding:3px 6px;

@@ -45,6 +45,8 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 `run_composite_skill` 通过 `ctx.ego.motion.runCompositeSkill` 和私有 `/execute` 路由调用本轮的组合技能。模型传名称。快速移动组合还要求完整的 `x`、`y`、`heading_deg` 和 `height_mm`，不能覆盖固定参数或提交步骤。新增流程按[组合声明格式](../dsh-bundle-ego-real/README.md#添加组合技能)编辑技能文档。加载及网页保存时由 [composite_plans.py](../../../src/steward/ego/real/console/composite_plans.py) 校验工具、参数和允许的并行组合。校验失败保留原文与可执行版本。
 
+观察组合把左腕图作为 DSH 图片附件返回，文字中保留步骤状态和帧元数据。和单独观察一样，原始 JPEG 不进入 `last_result` 或控制台日志。姿态未到位时不取图，取图失败不重发运动。
+
 [composite.py](../../../src/steward/ego/real/composite.py) 在运动开始前解析流程引用的全部姿态，Motion 持有一次运动权限。每组动作全部完成、驱动关闭且反馈满足条件后才进入下一组。扩展可执行工具范围时，需同步定义设备占用、允许重叠的动作、完成反馈和同组中断处理。用 `tests/test_real_composite.py`、`tests/test_real_skills.py` 覆盖并行、停止、故障和文档更新，用模拟会话核对模型调用。
 
 ## 夹爪开闭
@@ -69,7 +71,7 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 真机控制台通过 provider 配置 `monitoring: true` 开启可选的 `ctx.ego.monitoring`。新增操作先在 `@steward/dsh-ego` 的 `MonitorRequests` 声明参数，再在 [motion.ts](src/motion.ts) 的 `registerMonitoring` 注册工具。provider 将操作名、参数和取消信号转交给私有 `/monitor`。Python [monitoring.py](../../../src/steward/ego/real/monitoring.py) 管理任务内的事件、策略和观察线程，`TOOLS` 列表供页面展示。模型工具、运行时校验、页面文案、模拟设备测试和会话快照需同步更新。
 
-配置启用 `dropDetection` 时，`detect_drops` 经 `ctx.ego.monitoring` 返回本轮疑似掉落事件和最多五张按时间排列的第三人称图片。省略 `event_id` 时读取最近一次事件。检测与暂停由运行时自动执行，工具只供复核。见[第三人称掉落检测](../../../src/steward/ego/real/console/README.md#第三人称掉落检测)。
+配置启用 `dropDetection` 时，`detect_drops(live=true)` 经 `ctx.ego.monitoring` 一次读取当前第三人称、头部和右腕画面，供 Agent 判断是否掉落及落点。省略 `live` 或设为 `false` 可查看最多五张检测器触发帧。省略 `event_id` 时读取最近一次事件。检测与暂停由运行时自动执行，工具只供复核。见[第三人称掉落检测](../../../src/steward/ego/real/console/README.md#第三人称掉落检测)。
 
 `observe_robot` 和 `analyze_scene` 共用相机选择和回看参数。传 `lookback_s` 指定距当前的秒数，或传本轮的 `event_id` 与可选的 `offset_s`。两者都不传时读取最新画面。可选的 `third` 是本会话固定的外部机位，也可在 `monitor_wait` 和 `monitor_manage` 中指定。各路实际缓存范围由 `monitor_capabilities.lookback_ranges` 提供。历史画面只反映采样时的情况。
 

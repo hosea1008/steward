@@ -52,8 +52,8 @@ test('console native calls carry tool descriptions and the saved context on ever
       const frame = body.tool === 'monitor_wait' ? cameraFrame(++waits) : jpeg
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(req.url === '/state' ? { mode: 'fake', map_name: 'fixture-map', last_result: {state: 'failed', error: 'fixture failure'} }
-        : body.tool === 'detect_drops' ? {event_id: 7, frames: Array.from({length: 5}, (_, i) =>
-          ({camera: 'third', kind: 'drop_history', camera_frame: i * 3, jpeg}))}
+        : body.tool === 'detect_drops' ? {event_id: 7, frames: ['third', 'head', 'right_wrist'].map(
+          camera => ({camera, kind: 'current', jpeg}))}
         : body.tool === 'monitor_wait' ? {events: waits === 3
             ? [{kind: 'right_arm_retracted', level: 'DECISION_REQUIRED', forward_mm: 177, elevation_deg: 38}]
             : [], frames: [
@@ -66,6 +66,8 @@ test('console native calls carry tool descriptions and the saved context on ever
         : body.tool === 'observe_robot' ? {arm_state: {frame: 'lift_mount_midpoint', arms: {left: {gripper_mm: 61}}}}
         : body.tool === 'wam_start' ? {operation_id: '0123456789abcdef0123', state: 'running'}
         : body.tool === 'run_composite_skill' && body.arguments.name === 'move_to_target' ? {state: 'succeeded', name: 'move_to_target'}
+        : body.tool === 'run_composite_skill' && body.arguments.name === 'observe_collection_bin'
+          ? {state: 'succeeded', name: body.arguments.name, frames: [{camera: 'left_wrist', frame_id: 'after-pose', jpeg: cameraFrame(4)}]}
         : body.tool === 'run_composite_skill' ? { state: 'succeeded', name: body.arguments.name, release_verified: false }
         : body.tool === 'control_gripper' ? gripperResult
         : req.url === '/query-locations' ? {state: 'succeeded', location_count: 1, not_found: [], ambiguous: [],
@@ -88,13 +90,13 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.deepEqual(request.tools.map(t => t.function.name).sort(), toolNames)
       const step = modelRequests.length
       const providers = name => request.tools.find(t => t.function.name === name).function.parameters.properties.provider.enum
-      const vision = step === 37 ? ['local', 'deepseek'] : ['deepseek']
+      const vision = step === 38 ? ['local', 'deepseek'] : ['deepseek']
       assert.deepEqual(providers('analyze_scene'), vision)
       assert.deepEqual(providers('monitor_manage'), ['events', ...vision])
       modelRequestTimes.push(Date.now())
       modelRequests.push(request)
-      assert.ok(step <= 37)
-      const effort = step < 15 ? 'low' : step < 17 ? undefined : step < 37 ? 'max' : 'high'
+      assert.ok(step <= 38)
+      const effort = step < 15 ? 'low' : step < 17 ? undefined : step < 38 ? 'max' : 'high'
       assert.equal(request.thinking.type, effort ? 'enabled' : 'disabled')
       assert.equal(request.reasoning_effort, effort)
       const currentUser = request.messages.filter(m => m.role === 'user' && typeof m.content === 'string'
@@ -109,7 +111,9 @@ test('console native calls carry tool descriptions and the saved context on ever
       const system = request.messages.filter(m => ['system', 'developer'].includes(m.role)).map(m => m.content).join('\n')
       assert.doesNotMatch(system, /run_code|编写可复用/)
       assert.match(system, /第三人称相机 third.*机位仅在本会话内固定/)
-      assert.match(system, /object_dropped.*detect_drops/)
+      assert.match(system, /object_dropped.*detect_drops\(live=true\).*不要翻记录/)
+      assert.match(system, /上轮事件 ID.*不触发新一轮复核/)
+      assert.match(system, /空爪导航.*快速移动组合.*双爪实时全开反馈.*WAM、持物移动、下放.*仍须检测就绪/)
       assert.match(system, /不例行追问现场安全/)
       assert.match(system, /执行中不询问/)
       assert.match(system, /操作员下达指令后不会再回复/)
@@ -157,15 +161,18 @@ test('console native calls carry tool descriptions and the saved context on ever
         assert.match(loaded, /用完预算仍未取到.*自主重新发起/)
         assert.match(loaded, /掉进采集框计一件/)
         assert.match(loaded, /先查第三人称全画面.*画面边角.*不预设落点/)
-        assert.match(loaded, /序列止于触发时刻.*observe_robot.*third.*本次掉落事件ID.*offset_s=1/)
+        assert.match(loaded, /detect_drops\(live=true\).*是否真掉.*落在哪里.*不按事件时间前后取帧/)
+        assert.doesNotMatch(loaded, /本次掉落事件ID|回看分离到停稳/)
         assert.match(loaded, /源箱仍有同类物料不能证明掉回源箱.*去向未明.*不据此重试/)
-        assert.match(loaded, /有意外掉落迹象且第三人称无法确认落点或掉落件数时，必须.*加载左臂观察姿态.*用左腕看框/)
-        assert.match(loaded, /看框后仍无法判断是否落地.*load_arms_position.*左臂观察采集框附近地面.*observe_robot.*left_wrist/)
+        assert.match(loaded, /有意外掉落迹象且第三人称无法确认落点或掉落件数时.*直接调用左腕看框组合/)
+        assert.match(loaded, /paused.*终态.*跳过.*wam_status.*wam_finish.*joint_motion/)
+        assert.match(loaded, /遮挡时换视角.*不让.*analyze_scene/)
+        assert.match(loaded, /看框后仍无法判断是否落地.*run_composite_skill.*observe_nearby_floor.*取图失败.*observe_robot.*left_wrist/)
         assert.match(loaded, /伸出采集框边缘、挂在采集框沿都算入框，无需复查/)
         assert.match(loaded, /持物后退一次.*50 cm.*0\.2 m\/s.*2\.5 秒.*确认整件已脱离且仍夹稳再下放/)
         assert.match(loaded, /已滑脱或空爪时不执行持物后退/)
-        assert.match(loaded, /双爪无持物.*左臂观察采集框.*left_wrist/)
-        assert.match(loaded, /不能消除先前的异常/)
+        assert.match(loaded, /双爪无持物.*run_composite_skill.*observe_collection_bin/)
+        assert.match(loaded, /没有检测事件.*疑似多抓.*复用最新画面/)
       }
       if (step === 1) {
         const loaded = JSON.stringify(request.messages.filter(m => m.role === 'tool'))
@@ -206,11 +213,19 @@ test('console native calls carry tool descriptions and the saved context on ever
       calls[34] = { name: 'run_composite_skill', arguments: {name: 'move_to_target', x: 2, y: -1, heading_deg: 75, height_mm: 250} }
       if (step === 33) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /A01.*heading_deg.*height_mm/)
       if (step === 34) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /库位11.*heading_deg.*height_mm/)
-      calls[35] = { name: 'detect_drops', arguments: {event_id: 7} }
+      calls[35] = { name: 'detect_drops', arguments: {live: true} }
+      calls[36] = { name: 'run_composite_skill', arguments: {name: 'observe_collection_bin'} }
+      if (step === 37) {
+        const image = JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1))
+        assert.match(image, /observe_collection_bin.*left_wrist.*after-pose/)
+        assert.doesNotMatch(image, /"jpeg":/)
+        assert.ok(JSON.stringify(request.messages).includes('data:image/jpeg;base64,' + cameraFrame(4)))
+      }
       if (step === 36) {
         const review = JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1))
-        assert.match(review, /event_id.*7.*drop_history.*camera_frame.*12/)
-        assert.ok((JSON.stringify(request.messages).match(/data:image\/jpeg;base64,/g) ?? []).length >= 5)
+        assert.equal(requests.at(-1).arguments.live, true)
+        assert.match(review, /event_id.*7.*third.*current.*head.*current.*right_wrist.*current/)
+        assert.ok((JSON.stringify(request.messages).match(/data:image\/jpeg;base64,/g) ?? []).length >= 3)
       }
       if (step === 35) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /move_to_target/)
       if (step === 32) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /release_verified/)
@@ -221,6 +236,7 @@ test('console native calls carry tool descriptions and the saved context on ever
         assert.match(skill, /name: fixture_open/)
         assert.match(skill, /移动到目标位置.*name: move_to_target.*if_within_location_m: 1.*move_for_duration.*speed: 0\.2, duration_s: 1\.5.*manhattan_navigation.*height_mm: \$height_mm/s)
         assert.match(skill, /起终朝向差不超过 5°.*自动横移.*0\.3 m\/s.*遇阻停止/)
+        assert.match(skill, /observe_collection_bin.*左臂观察采集框.*observe_robot.*left_wrist.*observe_nearby_floor.*左臂观察采集框附近地面/s)
         assert.match(skill, /右臂下放小物体姿态/)
         assert.match(skill, /右臂下放大物体姿态/)
       }
@@ -290,8 +306,8 @@ test('console native calls carry tool descriptions and the saved context on ever
     'http://127.0.0.1:' + runtime.address().port, 'http://127.0.0.1:' + gateway.address().port,
   ], { env: { ...env, PYTHONPATH: join(root, 'src') }, timeout: 75000 }).catch(error => { throw failure || error })
   if (failure) throw failure
-  assert.equal(modelRequests.length, 38)
-  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/lift-state', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'monitor_wait', 'monitor_wait', 'wam_finish', 'observe_robot', 'wam_status', 'observe_robot', '/lift-state', '/lift-state', '/lift-state', 'run_composite_skill', '/query-materials', '/query-locations', 'run_composite_skill', 'detect_drops'])
+  assert.equal(modelRequests.length, 39)
+  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/lift-state', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'monitor_wait', 'monitor_wait', 'wam_finish', 'observe_robot', 'wam_status', 'observe_robot', '/lift-state', '/lift-state', '/lift-state', 'run_composite_skill', '/query-materials', '/query-locations', 'run_composite_skill', 'detect_drops', 'run_composite_skill'])
   const transcript = JSON.parse(stdout)
   let received = 0
   for (const [turn, count] of [[transcript.first, 15], [transcript.second, 2]]) {
@@ -307,7 +323,7 @@ test('console native calls carry tool descriptions and the saved context on ever
   }
   assert.equal(transcript.first.agents.robot.sessionId, transcript.second.agents.robot.sessionId)
   assert.notEqual(transcript.second.agents.robot.sessionId, transcript.third.agents.robot.sessionId)
-  const snapshot = { thinkingByTurn: [0, 15, 17, 37].map(i => modelRequests[i].reasoning_effort || 'off'),
+  const snapshot = { thinkingByTurn: [0, 15, 17, 38].map(i => modelRequests[i].reasoning_effort || 'off'),
     automaticLights: modelRequests[0].messages.filter(m => ['system', 'developer'].includes(m.role))
       .map(m => m.content).join('\n').match(/控制台自动管理空闲绿灯常亮[^。]+。/)?.[0],
     recordedInferences: [transcript.first.inferences.length, transcript.second.inferences.length],
@@ -323,6 +339,8 @@ test('console native calls carry tool descriptions and the saved context on ever
     gripperResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'control_gripper').text),
     poseListResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'list_arms_positions').text),
     timedMoveResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'move_for_duration').text),
+    observationResult: JSON.parse(transcript.third.messages.find(e => e.tool === 'run_composite_skill'
+      && e.input.name === 'observe_collection_bin').text),
     compositeSkill: transcript.third.messages.find(e => e.role === 'tool' && e.tool === 'skill').input,
     locationsResult: JSON.parse(transcript.third.messages.find(e => e.tool === 'query_locations').text),
     materialsResult: JSON.parse(transcript.third.messages.find(e => e.tool === 'query_materials').text),

@@ -44,6 +44,10 @@ def _call(item):
     if not isinstance(item, dict) or len(item) != 1:
         raise ValueError('每项只能声明一个工具和参数对象')
     tool, args = next(iter(item.items()))
+    if tool == 'observe_robot':
+        if args != {'cameras': 'left_wrist'}:
+            raise ValueError('组合观察仅支持 cameras: left_wrist 实时画面')
+        return tool, args
     if tool not in _TOOLS:
         raise ValueError(f'组合不支持工具 {tool}')
     try:
@@ -120,7 +124,12 @@ def _parse_block(body, plans):
     stages = []
     for index, item in enumerate(steps, 1):
         try:
-            stages.append(_stage(item))
+            stage = _stage(item)
+            if stage[0][0] == 'observe_robot' and (
+                    index != len(steps) or not stages or len(stages[-1]) != 1
+                    or stages[-1][0][0] != 'load_arms_position' or stages[-1][0][1]['follow_gripper']):
+                raise ValueError('observe_robot 只能在单独加载保持夹爪的姿态后作为最后一步')
+            stages.append(stage)
         except ValueError as exc:
             raise ValueError(f'{name} 第 {index} 步，{exc}') from exc
     plans[name] = tuple(stages)

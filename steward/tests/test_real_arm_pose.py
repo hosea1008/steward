@@ -33,6 +33,43 @@ def append(stream, sample=ZERO, age=0):
     stream.append(sample, stamp-2_000_000, stamp)
 
 
+def test_drop_feedback_uses_measured_joint_range_not_stop_ack(config):
+    stream = arm_pose.PoseStream(config)
+    append(stream, sample=MOVED, age=1)
+    append(stream, age=.2)
+    with pytest.raises(HttpError):
+        stream.joint_motion()
+    append(stream, sample=MOVED, age=.1)
+    append(stream)
+    motion = stream.joint_motion()
+    assert motion['samples'] == 3
+    assert motion['arms']['right'] == dict(gripper_mm=99.5, max_joint_span_deg=115)
+    assert motion['arms']['left']['max_joint_span_deg'] == 80
+    assert 'physical_stop_confirmed' not in motion
+
+
+def test_empty_grippers_require_three_fresh_bilateral_full_open_samples(config):
+    stream = arm_pose.PoseStream(config)
+    assert not stream.both_open()
+    append(stream, age=.5)
+    append(stream, age=.1)
+    append(stream, age=.05)
+    assert not stream.both_open()
+    append(stream)
+    assert stream.both_open()
+    for side in ('left', 'right'):
+        append(stream, ZERO | {side: MOVED[side]})
+        assert not stream.both_open()
+        for _ in range(3):
+            append(stream)
+        assert stream.both_open()
+    stream.error = 'offline'
+    assert not stream.both_open()
+    stream.error = None
+    del stream.gripper_max['left']
+    assert not stream.both_open()
+
+
 @pytest.mark.parametrize('angles,expected', [
     ([0]*6, [56.127512, 0, 213.266268]),
     ([.3, 1, -.9, .4, .7, -.5], [184.12963373, 80.85445811, 345.39140638]),

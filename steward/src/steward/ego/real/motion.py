@@ -112,6 +112,7 @@ class Motion:
         self.monitor_tokens = TokenUsage()
         self.task = None
         self.pending_turn = False
+        self.waiting_camera = None
         self.http = JsonServer({
             ('POST', '/state'): lambda q, b: self._request(b, lambda: self.state()),
             ('POST', '/monitor'): CancellableHandler(lambda q, b, gone: self._request(
@@ -464,21 +465,35 @@ class Motion:
                     self.config, self.positions_dir, name, follow),
                 self.config['navigation']['map'], validate_arguments,
                 lambda: self.query_locations({}, peer_gone))
-        owner = self._require_camera()
+        empty_move = (tool in ('navigate_to_pose', 'move_for_duration', 'lift_move', 'arms_zero')
+                      or (tool == composite.TOOL and isinstance(target[0], composite.Travel)))
+        owner = self._require_camera(empty_move=empty_move)
         with self.lock:
             if self.task is not owner or owner is not turn:
                 raise HttpError(409, '所属任务已结束')
-            self._reserve(tool, args)
+            self._reserve(tool, args, empty_move=empty_move)
         return self._drive(tool, args, target, peer_gone, watch=owner.drops if owner else None)
 
-    def _require_camera(self):
+    def _require_camera(self, *, empty_move=False):
         # Camera readers can need the runtime lock during warm-up.
-        owner = self.task
-        if owner and owner.drops:
+        with self.lock:
+            owner = self.task
+            if not owner or not owner.drops:
+                return owner
+            if self.waiting_camera is owner or not self.done.is_set():
+                raise HttpError(409, '已有动作或正在等待掉落检测就绪')
+            if empty_move and owner.drops.both_open():
+                return owner
+            self.waiting_camera = owner
+        try:
             owner.drops.require()
+        finally:
+            with self.lock:
+                if self.waiting_camera is owner:
+                    self.waiting_camera = None
         return owner
 
-    def _reserve(self, tool, args):
+    def _reserve(self, tool, args, *, empty_move=False):
         with self.lock:
             if not self.enabled or not self.accepting or self.closed:
                 raise HttpError(409, '当前连接不接受运动命令')
@@ -486,7 +501,7 @@ class Motion:
                 raise HttpError(409, '双臂姿态录制期间不能运动')
             if tool in ('lift_move', composite.TOOL) and self.reading_lift:
                 raise HttpError(409, '升降柱状态读取期间不能执行升降')
-            if not self.done.is_set() or self.cancel.is_set():
+            if not self.done.is_set() or self.cancel.is_set() or self.waiting_camera is not None:
                 raise HttpError(409, '已有动作或任务已取消，请检查状态')
             if tool in ('wam_start', 'wam_operate') and self.wam_server_status:
                 status, detail = self.wam_server_status()
@@ -494,12 +509,13 @@ class Motion:
                     raise HttpError(503, detail)
             if self.task and self.task.drops:
                 with self.task.cv:
-                    self.task.drops.admit()
+                    self.task.drops.admit(empty_move=empty_move)
             self.done.clear()
             self.active = {'tool': tool, 'arguments': args}
 
     def _drive(self, tool, args, target, peer_gone, task=None, *, watch=None):
         result = None
+        frames = None
         # WAM has its own finish protocol. For other drivers combine cancellation
         # with the operator hold path so a detected drop never requests an e-stop.
         pause = watch.interrupt if watch and tool != 'wam_operate' else None
@@ -524,6 +540,8 @@ class Motion:
             elif tool == composite.TOOL:
                 result = composite.run(args['name'], target, self._run_driver, cancelled, stop,
                                        route_factory=self._route_driver, ranger=self.config['model'] == 'agilex-cobot-magic')
+                # Only the requesting tool receives JPEGs. Keep status and event logs image-free.
+                frames = result.pop('frames', None)
             elif tool == 'wam_operate' and watch and not task:
                 result = self._run_driver(tool, args, target, cancelled, stop, finish=watch.interrupt)
             else:
@@ -539,6 +557,11 @@ class Motion:
         finally:
             if light:
                 light.automatic('motion_end')
+            if watch and result and result.get('state') == 'succeeded' and (
+                    (tool == 'control_gripper' and args['action'] == 'open')
+                    or (tool == 'arms_zero' and args['open_grippers'])
+                    or (tool == composite.TOOL and 'release_verified' in result)):
+                watch.released()
             paused = False
             if watch and watch.interrupt.is_set() and result and not self.cancel.is_set():
                 result = pause_result(tool, result, watch.status())
@@ -556,7 +579,7 @@ class Motion:
                 self.done.set()
         level = 'WARNING' if paused else 'INFO' if result['state'] == 'succeeded' else 'ERROR'
         self.emit(level, 'motion', '执行结果 ' + tool, result)
-        return result
+        return dict(result, frames=frames) if frames and result['state'] == 'succeeded' else result
 
     def _route_driver(self, sequence, cancelled):
         factory = self.lateral_factory if any(tool == 'lateral_shift' for tool, _ in sequence) else self.navigation_factory
@@ -573,6 +596,9 @@ class Motion:
             self.emit('INFO', 'motion', '开始执行 ' + ('wam_start' if task else tool), args)
             if tool == 'get_navigation_state':
                 result = self.read_navigation_state(args, cancelled)
+            elif tool == 'observe_robot':
+                frames = self.frames.after_motion(args['cameras'], cancelled, self.config['request_timeout_s'])
+                result = dict(state='succeeded', frames=frames)
             elif tool in ('navigate_to_pose', 'lateral_shift'):
                 factory = self.lateral_factory if tool == 'lateral_shift' else self.navigation_factory
                 driver = route if route is not None else factory(self.config['navigation'], cancelled)

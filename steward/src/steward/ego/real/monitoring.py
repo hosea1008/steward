@@ -537,6 +537,20 @@ class Task:
             result['frames'] = images
         return result
 
+    def observe_drop(self, result):
+        """Capture current views and WAM state without fetching the grasp history."""
+        with self.cv:
+            if self.operation:
+                result['operation'] = self.operation.copy()
+        self._observe({'cameras': 'third,head,right_wrist'}, result)
+        for frame in result['frames']:
+            frame['kind'] = 'current'
+        if self.poses:
+            try:
+                result['joint_motion'] = self.poses.joint_motion()
+            except HttpError as exc:
+                result['arm_pose_error'] = str(exc)
+
     def _analyze(self, args, cancelled):
         frames = self._images(args)
         root = Path(self.config['wam']['log_dir']).expanduser() / 'observations' / self.id
@@ -549,7 +563,7 @@ class Task:
     def query(self, tool, args, gone):
         self._check()
         if tool == 'detect_drops':
-            fields(args, 'event_id')
+            fields(args, 'event_id', 'live')
             if not self.drops:
                 raise HttpError(409, '未启用第三人称掉落检测')
             return self.drops.review(args)

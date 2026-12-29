@@ -85,6 +85,13 @@ def test_v11_wakes_waiter_requests_finish_and_retains_review_frames(rig, monkeyp
     assert motion.last_result['state'] == 'paused' and not alarms
     with pytest.raises(HttpError, match='detect_drops'):
         motion.execute('control_gripper', GRIP)
+    motion.frames.update_health({'head': True, 'right_wrist': True})
+    for camera_id in ('head', 'right_wrist'):
+        motion.frames.received(camera_id, jpeg(180))
+    live = motion.monitor('detect_drops', dict(live=True))
+    assert live['operation']['state'] == 'paused' and live['operation_id'] == op['operation_id']
+    assert 'observation_error' in live
+    assert [frame['camera'] for frame in live['frames']] == ['head', 'right_wrist']
     evidence = motion.monitor('detect_drops', dict(event_id=event['id']))
     assert len(evidence['frames']) == 5 and not evidence['detector']['review_event_id']
     assert all(f['jpeg'] and f['camera'] == 'third' for f in evidence['frames'])
@@ -128,6 +135,86 @@ def test_drop_holds_arm_skips_followups_and_allows_new_request_after_review(rig,
     assert motion.execute('load_arms_position', args)['state'] == 'succeeded'
     assert calls == ['load_arms_position', 'load_arms_position']
     assert not motion.operator_stop.is_set() and not motion.cancel.is_set()
+
+
+@pytest.mark.parametrize('tool,args', [
+    ('arms_zero', dict(timeout_s=30)),
+    ('lift_move', dict(action='height', height_mm=150, timeout_s=10)),
+    ('move_for_duration', dict(direction='backward', duration_s=1)),
+    ('navigate_to_pose', dict(x=0, y=0, heading_deg=0, map_name='test', timeout_s=30,
+                              position_tolerance_m=.05, heading_tolerance_deg=5)),
+])
+def test_empty_move_neither_waits_nor_alarms_but_next_wam_requires_camera(rig, monkeypatch, tool, args):
+    motion, watch, alarms = rig
+    watch.task.poses = SimpleNamespace(both_open=lambda: True)
+    monkeypatch.setattr(drop_detection, 'MAX_GAP', .02)
+    def driver(*args, **kwargs):
+        assert watch.armed and not watch.interrupt.wait(.15)
+        return dict(state='succeeded')
+    monkeypatch.setattr(motion, '_run_driver', driver)
+    assert motion.execute(tool, args)['state'] == 'succeeded'
+    assert watch.required_since is None and not alarms
+    with pytest.raises(HttpError, match='drop_detector_unavailable'):
+        motion.monitor('wam_start', WAM)
+    assert alarms == ['attention']
+
+
+def test_blind_empty_motion_still_pauses_on_candidate_and_needs_review(rig, monkeypatch):
+    motion, watch, alarms = rig
+    watch.task.poses = SimpleNamespace(both_open=lambda: True)
+    def driver(*args, **kwargs):
+        inject(watch)
+        return dict(state='succeeded')
+    monkeypatch.setattr(motion, '_run_driver', driver)
+    assert motion.execute('arms_zero', dict(timeout_s=30))['finish_reason'] == 'object_dropped'
+    with pytest.raises(HttpError, match='detect_drops'):
+        motion.execute('arms_zero', dict(timeout_s=30))
+    assert not alarms
+
+
+def test_lost_open_feedback_restores_protection_during_empty_travel(rig, monkeypatch):
+    motion, watch, alarms = rig
+    watch.task.poses = SimpleNamespace(both_open=lambda: True)
+    monkeypatch.setattr(drop_detection, 'MAX_GAP', .02)
+    def driver(*args, **kwargs):
+        watch.task.poses.both_open = lambda: False
+        assert watch.interrupt.wait(1)
+        return dict(state='succeeded')
+    monkeypatch.setattr(motion, '_run_driver', driver)
+    result = motion.execute('move_for_duration', dict(direction='backward', duration_s=2))
+    assert result['finish_reason'] == 'drop_detector_unavailable' and alarms == ['attention']
+
+
+@pytest.mark.parametrize('opened,tool,args', [
+    (True, 'run_composite_skill', dict(name='test')),
+    (False, 'move_for_duration', dict(direction='backward', duration_s=2.5)),
+    (False, 'arms_zero', dict(timeout_s=30)),
+])
+def test_unloading_and_possible_cargo_still_require_detector(rig, monkeypatch, opened, tool, args):
+    motion, watch, alarms = rig
+    monkeypatch.setattr(drop_detection, 'MAX_GAP', .02)
+    motion.composites = {'test': [[('control_gripper', GRIP)]]}
+    watch.task.poses = SimpleNamespace(both_open=lambda: opened)
+    with pytest.raises(HttpError, match='drop_detector_unavailable'):
+        motion.execute(tool, args)
+    assert alarms == ['attention']
+
+
+def test_open_command_needs_feedback_before_relaxing_between_actions(rig, monkeypatch):
+    motion, watch, alarms = rig
+    fake_camera(watch)
+    watch.task.poses = SimpleNamespace(both_open=lambda: False)
+    monkeypatch.setattr(motion, '_run_driver', lambda *a: dict(state='succeeded'))
+    motion.execute('control_gripper', GRIP)
+    assert watch.status()['required']
+    watch.task.poses.both_open = lambda: True
+    deadline = time.monotonic() + 1
+    while watch.status()['required'] and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert not watch.status()['required'] and not alarms
+    fake_camera(watch)
+    motion.execute('control_gripper', dict(side='right', action='close'))
+    assert watch.status()['required']
 
 
 def test_blind_at_start_refuses_motion_alarms_once_keeps_queries(rig, monkeypatch):
@@ -180,6 +267,32 @@ def test_held_retreat_stops_at_detection_and_requires_stop_write(rig, ack):
     assert result['state'] == ('paused' if ack else 'failed')
     assert motion.last_result == result
     assert not alarms
+
+
+def test_live_review_only_acknowledges_after_reading_current_views(rig):
+    motion, watch, _ = rig
+    fake_camera(watch)
+    with watch.task.cv:
+        watch.admit()
+    inject(watch)
+    event_id = watch.unread
+    with pytest.raises(HttpError, match='布尔'):
+        motion.monitor('detect_drops', dict(live='true'))
+    with pytest.raises(HttpError, match='画面'):
+        motion.monitor('detect_drops', dict(live=True))
+    assert watch.unread == event_id
+    cameras = ['third', 'head', 'right_wrist']
+    motion.frames.update_health(dict.fromkeys(cameras, True))
+    for camera in cameras:
+        motion.frames.received(camera, jpeg(110))
+    watch.task.poses = SimpleNamespace(joint_motion=lambda: {'samples': 5})
+    report = motion.monitor('detect_drops', dict(live=True))
+    assert report['joint_motion'] == {'samples': 5}
+    assert report['event_id'] == event_id and watch.unread is None
+    assert [f['camera'] for f in report['frames']] == cameras
+    assert all(f['kind'] == 'current' and f['jpeg'] for f in report['frames'])
+    assert watch.interrupt.is_set()
+    assert motion.monitor('detect_drops', dict(event_id=event_id))['frames'][0]['kind'] == 'drop_history'
 
 
 def test_review_of_older_drop_does_not_clear_later_one_or_get_lost_on_policy_update(rig):
@@ -304,13 +417,13 @@ def test_invalid_camera_input_only_sounds_alarm_on_motion_request(rig):
 def test_fresh_frame_and_window_have_independent_deadlines(rig):
     _, watch, _ = rig
     watch.required_since = 100.
-    assert watch._timeout(102.99) is None
-    assert '3 秒无可用新帧' in watch._timeout(103.)
-    watch.last = 102.8
     assert watch._timeout(103.99) is None
-    assert '4 秒未形成完整' in watch._timeout(104.)
-    watch.last_window = watch.last = 103.9
-    assert watch._timeout(105.) is None
+    assert '4 秒无可用新帧' in watch._timeout(104.)
+    watch.last = 103.8
+    assert watch._timeout(105.99) is None
+    assert '6 秒未形成完整' in watch._timeout(106.)
+    watch.last_window = watch.last = 105.9
+    assert watch._timeout(106.) is None
 
 
 def test_recovering_snapshot_stream_keeps_motion_alive_but_new_motion_waits(rig):
@@ -319,8 +432,8 @@ def test_recovering_snapshot_stream_keeps_motion_alive_but_new_motion_waits(rig)
     watch.require()
     with watch.task.cv:
         watch.admit()
-        watch.last_window = watch.last = time.monotonic() - 1.1
-        watch.required_since = watch.last
+        watch.last = time.monotonic() - 3.2
+        watch.last_window = watch.required_since = time.monotonic() - 4.5
     data = jpeg(60)
     motion.frames.update_health({'third': True}, third_status=dict(frame_id=5, age_ms=0, fps=30))
     now = time.monotonic()
@@ -329,7 +442,7 @@ def test_recovering_snapshot_stream_keeps_motion_alive_but_new_motion_waits(rig)
             watch.batch.append((now - (4 - i) * .08, i, data))
     with watch.task.cv:
         assert watch.task.cv.wait_for(lambda: watch.sequence == 4, 1)
-        assert watch.last == now and watch.last_window < now - 1
+        assert watch.last == now and watch.last_window < now - 4
         assert not watch.fresh() and not watch.interrupt.is_set()
         with pytest.raises(HttpError, match='未就绪'):
             watch.admit()
@@ -345,7 +458,7 @@ def test_continuous_partial_windows_still_interrupt_and_alert_once(rig):
     with watch.task.cv:
         watch.admit()
         watch.ready = False
-        watch.last_window = watch.required_since = time.monotonic() - 4.1
+        watch.last_window = watch.required_since = time.monotonic() - 6.1
         watch.last = time.monotonic()
     assert watch.interrupt.wait(1)
     with pytest.raises(HttpError, match='未形成完整'):

@@ -45,6 +45,7 @@ class Frames:
 
     def __init__(self, config):
         self.lock = threading.Lock()
+        self.received_frame = threading.Condition(self.lock)
         capacity = math.ceil(HISTORY_S * config.get('refresh_fps', 10)) + 1
         self.history = {c['id']: deque(maxlen=capacity) for c in config.get('cameras', [])}
         if 'third_camera' in config:
@@ -78,7 +79,25 @@ class Frames:
             changed = frames[-1][3] if frames and frames[-1][0] == jpeg else sampled
             frames.append((jpeg, sampled, time.time() - sampling_delay, changed, delay))
             self._trim(frames, now)
+            self.received_frame.notify_all()
             return delay <= .5
+
+    def after_motion(self, camera, cancelled, timeout):
+        """Skip any onboard snapshot already in flight when the arm confirmed arrival."""
+        start = time.monotonic()
+        while not cancelled():
+            with self.received_frame:
+                frames = self.history[camera]
+                # One sequential reader per camera. The second receipt was requested after arrival.
+                if len(frames) >= 2 and frames[-2][1] > start and frames[-1][3] > start:
+                    break
+                left = start + timeout - time.monotonic()
+                if left <= 0:
+                    raise HttpError(503, f'姿态已到位，{camera} 未收到新画面，只需用 observe_robot 补看')
+                self.received_frame.wait(min(.05, left))
+        else:
+            raise InterruptedError('观察已取消')
+        return self.select([camera])
 
     @staticmethod
     def _trim(frames, now):

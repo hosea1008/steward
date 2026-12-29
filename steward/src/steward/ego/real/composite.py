@@ -138,6 +138,8 @@ def _confirmed(tool, args, result):
                 and 0 <= result.get('heading_error_deg', math.inf) <= args['heading_tolerance_deg'])
     if tool == 'get_navigation_state':
         return True
+    if tool == 'observe_robot':
+        return bool(result.get('frames'))
     if tool == 'lift_move':
         sample = result.get('feedback') or {}
         height = sample.get('height')
@@ -232,6 +234,8 @@ def run(name, plan, drive, cancelled, operator_stop, *, route_factory, ranger=Fa
                                            result=dict(state='failed', error=str(exc))))
             results.extend((future.result(), *branch))
     report = dict(name=name, steps=results)
+    frames = (results[-1]['result'].pop('frames', None)
+              if results and results[-1]['tool'] == 'observe_robot' else None)
     if any(step['tool'] == 'control_gripper' and step['arguments']['action'] == 'open' for step in results):
         report['release_verified'] = False
     if halted():
@@ -239,4 +243,6 @@ def run(name, plan, drive, cancelled, operator_stop, *, route_factory, ranger=Fa
                   if s['result']['state'] != 'succeeded']
         return dict(report, state='failed', physical_result='unknown',
                     error='组合已中止，请核对现场和各步结果。' + '；'.join(errors))
+    if frames:
+        report['frames'] = frames
     return dict(report, state='succeeded')

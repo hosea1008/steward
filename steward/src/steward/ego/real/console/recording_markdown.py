@@ -108,6 +108,7 @@ _VISION_TOOLS = {
     'monitor_wait': ('`monitor_wait`', '主 Agent'),
     'observe_robot': ('`observe_robot`', '主 Agent'),
     'detect_drops': ('`detect_drops`', '主 Agent'),
+    'run_composite_skill': ('`run_composite_skill`（观察）', '主 Agent'),
     'deepseek': ('`analyze_scene`（DeepSeek）', '监控 Agent'),
     'local': ('`analyze_scene`（本地模型）', '监控 Agent'),
     'unknown': ('`analyze_scene`（未指定服务）', '监控 Agent'),
@@ -121,7 +122,7 @@ def _vision_counts(record):
     overall, per_operation = {}, [{} for _ in operations]
     for message in record['messages']:
         tool = message.get('tool')
-        if tool not in ('monitor_wait', 'observe_robot', 'detect_drops', 'analyze_scene'):
+        if tool not in ('monitor_wait', 'observe_robot', 'detect_drops', 'analyze_scene', 'run_composite_skill'):
             continue
         args = message['input'] if isinstance(message.get('input'), dict) else {}
         if tool == 'analyze_scene':
@@ -132,6 +133,11 @@ def _vision_counts(record):
         except (ValueError, RecursionError):
             result = None
         frames = result.get('frames') if isinstance(result, dict) else None
+        if tool == 'run_composite_skill':
+            steps = result.get('steps') if isinstance(result, dict) else None
+            if not isinstance(steps, list) or not any(
+                    isinstance(step, dict) and step.get('tool') == 'observe_robot' for step in steps):
+                continue
         images = len(frames) if isinstance(frames, list) else 0
         failed = (message.get('status') in ('error', 'failed') or not message.get('result_at')
                   or not isinstance(result, dict) or result.get('state') == 'failed')

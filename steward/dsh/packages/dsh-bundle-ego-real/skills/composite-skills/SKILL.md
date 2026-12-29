@@ -1,6 +1,6 @@
 ---
 name: composite-skills
-description: 真机组合技能目录。需要固定流程时按名称选择，例如快速移动到指定位置（坐标、朝向和升降高度），或将右爪持物放入本体采集框。可同时包含普通技能和自动执行的组合。
+description: 真机组合技能目录。需要固定流程时按名称选择，例如快速移动到指定位置（坐标、朝向和升降高度），将右爪持物放入本体采集框，或切换左腕视角看采集框及附近地面。可同时包含普通技能和自动执行的组合。
 ---
 
 # 组合技能目录
@@ -33,6 +33,32 @@ steps:
       - load_arms_position: {name: 右臂下放大物体姿态, follow_gripper: false}
   - control_gripper: {side: right, action: open}
   - arms_zero: {timeout_s: 30, open_grippers: false}
+```
+
+## 左腕观察采集框和附近地面
+
+两项都会移动双臂，需 WAM 已结束、双臂停稳且双爪无持物。调用一次即返回到位后的左腕画面。若姿态已到位但取图失败，只用 `observe_robot(cameras="left_wrist")` 补看。
+
+### 看采集框
+
+掉落去向或件数被遮挡时调用 `run_composite_skill(name="observe_collection_bin")`。
+
+```steward-composite
+name: observe_collection_bin
+steps:
+  - load_arms_position: {name: 左臂观察采集框, follow_gripper: false}
+  - observe_robot: {cameras: left_wrist}
+```
+
+### 看附近地面
+
+看框后仍不确定是否落地时调用 `run_composite_skill(name="observe_nearby_floor")`。
+
+```steward-composite
+name: observe_nearby_floor
+steps:
+  - load_arms_position: {name: 左臂观察采集框附近地面, follow_gripper: false}
+  - observe_robot: {cameras: left_wrist}
 ```
 
 ## 移动到目标位置

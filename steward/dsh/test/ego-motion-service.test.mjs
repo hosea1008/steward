@@ -41,7 +41,9 @@ test('motion tools use a substitute Ego service and release their registrations'
     const zero = { timeout_s: 30, speed_percent: 65 }
     const light = {mode: 'attention', reason: '请移除障碍物'}
     for (const [name, args] of [['ego_state', {}], ['set_alarm_light', light], ['get_lift_state', {}], ['query_locations', {count_only: true}], ['query_materials', { queries: ['001', '样品'] }], ['get_navigation_state', { timeout_s: 5 }], ['navigate_to_pose', nav], ['lift_move', lift], ['move_for_duration', timed], ['wam_operate', wam], ['arms_zero', zero], ['control_gripper', grip], ['record_arms_position', pose], ['list_arms_positions', {}], ['load_arms_position', load], ['run_composite_skill', composite], ['body_stop', {}]]) {
-      assert.deepEqual(await definitions.get(name).execute(args, { signal: controller.signal }), { state: 'succeeded' })
+      const result = await definitions.get(name).execute(args, { signal: controller.signal })
+      const expected = { state: 'succeeded' }
+      assert.deepEqual(result, name === 'run_composite_skill' ? { evidence: expected, images: [] } : expected)
     }
     assert.deepEqual(calls, [
       { name: 'summary', args: [controller.signal] },

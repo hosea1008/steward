@@ -496,6 +496,19 @@ def test_blocking_wam_captures_only_healthy_snapshot_streams(console, tmp_path, 
     assert agent.motion.done.is_set()
 
 
+def test_markdown_counts_composite_images_only_if_observation_was_attempted():
+    from steward.ego.real.console.recording_markdown import _vision_counts
+
+    def entry(last, frames):
+        result = dict(steps=[dict(tool=last)], frames=frames, state='succeeded' if frames else 'failed')
+        return dict(tool='run_composite_skill', input={}, t=1, result_at=2, text=json.dumps(result))
+
+    overall, _ = _vision_counts(dict(wam=[], messages=[
+        entry('observe_robot', [{'camera': 'left_wrist'}]), entry('observe_robot', []),
+        entry('load_arms_position', []), entry('lift_move', [])]))
+    assert overall == {'run_composite_skill': dict(calls=2, images=1, failed=1)}
+
+
 def test_markdown_vision_usage_groups_terminal_wait_and_excludes_nested_images():
     from steward.ego.real.console.recording_markdown import _vision_counts, _vision_table
 

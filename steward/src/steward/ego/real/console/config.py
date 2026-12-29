@@ -88,6 +88,8 @@ def validate(value: dict) -> dict:
         for field in ('id', 'device'):
             _identifier(arm.get(field), f'arm.{field}')
         _text(arm.get('name'), 'arm.name')
+        if 'gripper_max_mm' in arm and arm['gripper_max_mm'] not in (70, 100):
+            raise ValueError('Piper 夹爪全开行程 gripper_max_mm 必须为 70 或 100')
     if 'materials_url' in value:
         _url(value['materials_url'], 'materials_url')
         if urlsplit(value['materials_url']).query:

@@ -140,6 +140,20 @@ def rig(monkeypatch):
         r.motion.close()
 
 
+def test_empty_travel_can_retreat_shift_and_lift_without_third_camera(rig):
+    motion = rig.motion
+    motion.stop()
+    motion.drop_enabled = True
+    motion.poses = SimpleNamespace(both_open=lambda: True)
+    motion.begin(SkillCatalog().composites)
+    result = motion.execute(composite.TOOL, dict(GOAL, heading_deg=90))
+    assert result['state'] == 'succeeded'
+    assert {'move_for_duration', 'lateral_shift', 'lift_move', 'navigate_to_pose'} <= {
+        step['tool'] for step in result['steps']}
+    status = motion.task.drops.status()
+    assert status['armed'] and not status['required'] and not status['error']
+
+
 @pytest.mark.parametrize('x,y,corner', [(3.25, -1, -90), (1, 3, 90), (0, 3, None), (3, 1.5, None), (0, 1.5, None)])
 def test_post_retreat_origin_and_one_lift_for_whole_route(rig, x, y, corner):
     result = rig.motion.execute(composite.TOOL, dict(GOAL, x=x, y=y))

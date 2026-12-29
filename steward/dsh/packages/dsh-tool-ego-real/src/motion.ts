@@ -80,14 +80,15 @@ export function apply(ctx: Context, config: Config = {}): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'run_composite_skill',
-    description: 'Run a named automatic sequence declared in the current composite-skills SKILL.md. Read that skill first and select an exact steward-composite name matching the task. One blocking call executes all steps, joining each parallel group before continuing. For rapid repositioning with lift adjustment use move_to_target with all four target fields. It checks all bins on the current map and backs up 0.3 m only if the start is within 1 m of any bin, then runs X-before-Y navigation at the speed caps in parallel with lift travel. Do not add a separate retreat. Omit target fields for placement. Start move_to_target with both arms zeroed. Placement is a held-object exception. Inspect steps after interruption to avoid duplicating completed actions. Gripper commands do not verify grasp or release.',
+    description: 'Run a named automatic sequence declared in the current composite-skills SKILL.md. Read that skill first and select an exact steward-composite name matching the task. One blocking call executes all steps, joining each parallel group before continuing. For rapid repositioning with lift adjustment use move_to_target with all four target fields. It checks all bins on the current map and backs up 0.3 m only if the start is within 1 m of any bin, then runs X-before-Y navigation at the speed caps in parallel with lift travel. Do not add a separate retreat. For wrist observation a single call moves to the declared pose and returns a fresh image. Do not repeat the movement if only the image failed. Omit target fields for placement and observation. Start move_to_target with both arms zeroed. Placement is a held-object exception. Inspect steps after interruption to avoid duplicating completed actions. Gripper commands do not verify grasp or release.',
     parameters: {
       name: { type: 'string', required: true, description: 'Exact name in a steward-composite block. No inline steps or argument overrides.' },
       x: { type: 'number', description: 'Travel only. Target X on the active map, meters.' },
       y: { type: 'number', description: 'Travel only. Target Y on the active map, meters.' },
       heading_deg: { type: 'number', description: 'Travel only. Final heading from map +X, -180 to 180 degrees.' },
       height_mm: { type: 'integer', description: 'Travel only. Absolute lift target in mm, 150–750. Requires established lift origin.' },
-    }, output, execute: async (args, exec) => json(await motion.runCompositeSkill(args, exec.signal)),
+    }, output: observationOutput, execute: async (args, exec) =>
+      serializeViews(ctx, await motion.runCompositeSkill(args, exec.signal), true, 1),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'control_gripper',
@@ -203,11 +204,12 @@ const operation = { type: 'string', required: true, description: 'Exact current 
 
 function registerMonitoring(ctx: Context, monitor: EgoMonitoring, config: Config): void {
   const vision = config.localVision ? ['local', 'deepseek'] as const : ['deepseek'] as const
-  const dropHint = config.dropDetection ? ' On object_dropped the runtime requests a pause. Review with detect_drops.' : ''
+  const dropHint = config.dropDetection ? ' On object_dropped the runtime requests a pause. Check the scene with detect_drops(live=true).' : ''
   if (config.dropDetection) ctx.effect(() => ctx.tools.register(defineTool({
     name: 'detect_drops',
-    description: 'Review the automatic local third-camera detector. Call immediately on object_dropped or review_event_id. Read up to 5 historical images in order, compare with live views before deciding. A candidate may be intentional release or a false alarm. Reading the latest evidence clears its review flag without resuming motion. No hit does not prove no drop.',
+    description: 'On object_dropped or review_event_id call detect_drops(live=true) once. Use current views to check whether anything fell and where it landed. Use joint_motion for recent joint travel. Paused is terminal, do not repeat wam_status or wam_finish. Do not reconstruct the timing. Normal release and false alarms are possible. Reviewing the latest event clears its flag without resuming motion.',
     parameters: {
+      live: { type: 'boolean', description: 'Use true for current third, head and right wrist views with WAM state. False or omitted returns archived detector frames for diagnostics.' },
       event_id: { type: 'integer', description: 'Optional object_dropped event id from this turn. Defaults to the latest detection.' },
     }, output: observationOutput, execute: async (args, exec) =>
       serializeViews(ctx, await monitor('detect_drops', args, exec.signal), true),
@@ -236,7 +238,7 @@ function registerMonitoring(ctx: Context, monitor: EgoMonitoring, config: Config
     parameters: {}, output, execute: async (_, exec) => json(await monitor('monitor_status', {}, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'monitor_wait', description: 'Wait for an event, WAM exit or timeout. Waiting alone does not stop WAM.' + dropHint + ' Check head and wrist images on right_arm_retracted or right_arm_retracted_down (raised, level, upward or downward return, excluding the zero pose). Judge wrong-bin attempts only during descent or grasp. During approach, gripper_closing can be a width adjustment. For a clear wrong-bin grasp attempt, wrong item lifted or secure grasp, call wam_finish immediately before investigation. Do not wait for retraction or release. Check operation.state before further motion.',
+    name: 'monitor_wait', description: 'Wait for an event, WAM exit or timeout. Waiting alone does not stop WAM.' + dropHint + ' Check head and wrist images on right_arm_retracted or right_arm_retracted_down (raised, level, upward or downward return, excluding the zero pose). Judge wrong-bin attempts only during descent or grasp. During approach, gripper_closing can be a width adjustment. For a clear wrong-bin grasp attempt, wrong item lifted or secure grasp, call wam_finish immediately before investigation. Do not wait for retraction or release. Check operation.state before further motion. Paused is terminal and does not by itself confirm physical rest.',
     parameters: {
       ...armViews,
       operation_id: { type: 'string', description: 'Required while WAM is active. Use the current wam_start ID.' },
@@ -252,8 +254,8 @@ function registerMonitoring(ctx: Context, monitor: EgoMonitoring, config: Config
   })))
   for (const name of ['wam_status', 'wam_finish'] as const) {
     ctx.effect(() => ctx.tools.register(defineTool({
-      name, description: name === 'wam_status' ? 'Read WAM chunk progress and terminal result without waiting.'
-        : 'Request immediate termination of this operation’s client, possibly within a chunk. Wait until terminal before proceeding. Does not verify grasp. For emergency cancellation use body_stop.',
+      name, description: name === 'wam_status' ? 'Read missing WAM state. Do not poll a paused operation.'
+        : 'Request immediate termination of a running client. Skip for finishing or paused operations. Wait until terminal before proceeding. Does not verify grasp. For emergency cancellation use body_stop.',
       parameters: { operation_id: operation }, output, execute: async (args, exec) =>
         json(await monitor(name, { operation_id: wamId(args.operation_id) }, exec.signal)),
     })))

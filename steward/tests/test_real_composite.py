@@ -1,5 +1,6 @@
 """No hardware. Barriers require the two device calls to overlap."""
 from concurrent.futures import ThreadPoolExecutor
+import base64
 import threading
 from types import SimpleNamespace
 
@@ -107,6 +108,59 @@ def test_join_before_open_then_zero(robot, size, pose):
     assert result['steps'][1]['arguments']['name'] == pose
     assert robot.calls[2:] == ['control_gripper', 'arms_zero']
     assert robot.motion.done.is_set()
+
+
+@pytest.mark.parametrize('name,pose', [
+    ('observe_collection_bin', '左臂观察采集框'),
+    ('observe_nearby_floor', '左臂观察采集框附近地面'),
+])
+def test_observation_combines_arrival_and_new_wrist_frame(robot, monkeypatch, name, pose):
+    robot.barrier = threading.Barrier(1)
+    motion = robot.motion
+    motion.frames.update_health({'left_wrist': True})
+    motion.frames.received('left_wrist', b'before')
+    waiting = threading.Event()
+    wait = motion.frames.received_frame.wait
+    def entered(timeout):
+        waiting.set()
+        return wait(timeout)
+    monkeypatch.setattr(motion.frames.received_frame, 'wait', entered)
+    with ThreadPoolExecutor() as pool:
+        request = pool.submit(motion.execute, composite.TOOL, dict(name=name))
+        assert waiting.wait(1) and robot.arm_closed.is_set()
+        motion.frames.received('left_wrist', b'in flight')
+        assert not request.done()
+        motion.frames.received('left_wrist', b'after')
+        result = request.result(timeout=1)
+    assert result['state'] == 'succeeded'
+    assert [s['tool'] for s in result['steps']] == ['load_arms_position', 'observe_robot']
+    assert result['steps'][0]['arguments']['name'] == pose
+    assert robot.calls == ['load_arms_position']
+    assert len(result['frames']) == 1 and result['frames'][0]['camera'] == 'left_wrist'
+    assert base64.b64decode(result['frames'][0]['jpeg']) == b'after'
+    assert 'jpeg' not in str(motion.last_result)
+
+
+@pytest.mark.parametrize('mode', ['arrival', 'timeout', 'stop'])
+def test_observation_fails_without_returning_a_pre_move_image(robot, mode):
+    robot.mode = 'arrival' if mode == 'arrival' else 'ok'
+    robot.barrier = threading.Barrier(1)
+    motion = robot.motion
+    motion.frames.received('left_wrist', b'before')
+    motion.config['request_timeout_s'] = .1 if mode == 'timeout' else 2
+    with ThreadPoolExecutor() as pool:
+        request = pool.submit(motion.execute, composite.TOOL, dict(name='observe_collection_bin'))
+        if mode == 'stop':
+            assert robot.arm_closed.wait(1)
+            motion.stop(operator=True)
+        result = request.result(timeout=1)
+    assert result['state'] == 'failed' and 'frames' not in result
+    assert robot.calls == ['load_arms_position']
+    if mode == 'arrival':
+        assert len(result['steps']) == 1
+    if mode == 'timeout':
+        assert result['steps'][0]['result']['arrival_confirmed']
+        assert 'observe_robot' in result['steps'][1]['result']['error']
 
 
 def test_unknown_or_modified_plan_and_missing_pose_never_move(robot, monkeypatch):

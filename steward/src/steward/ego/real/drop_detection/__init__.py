@@ -9,8 +9,8 @@ import time
 from steward.net import HttpError
 
 PERIOD = .1
-MAX_GAP = 3.0
-MAX_WINDOW_GAP = 4.0
+MAX_GAP = 4.0
+MAX_WINDOW_GAP = 6.0
 
 
 class DropWatch:
@@ -24,6 +24,7 @@ class DropWatch:
         self.interrupt = threading.Event()
         self.error = self.unread = self.last = None
         self.armed = self.ready = False
+        self.empty_move = False
         self.required_since = self.last_window = None
         self.source = self.sequence = self.start_error = None
 
@@ -76,10 +77,9 @@ class DropWatch:
         except Exception as exc:
             reason = f'本地掉落检测异常：{exc}'
             with self.task.cv:
-                # Never sound a motion alarm for a read-only turn.
+                self.start_error = reason
+                self.task.cv.notify_all()
                 if self.required_since is None:
-                    self.start_error = reason
-                    self.task.cv.notify_all()
                     return
             self.fail(reason)
 
@@ -100,14 +100,21 @@ class DropWatch:
             with self.task.cv:
                 if self.error:
                     return
-                reason = self._timeout(time.monotonic())
+                if self.empty_move:
+                    if self.both_open():
+                        self.required_since = None
+                    elif self.required_since is None:
+                        self.required_since = time.monotonic()
+                if self.required_since is None:
+                    continue
+                reason = self.start_error or self._timeout(time.monotonic())
             if reason:
                 self.fail(reason)
-                return
 
     def require(self):
-        """New movements wait for a complete window even during the interruption grace period."""
+        """Protected movements wait for a new window after any background outage."""
         with self.task.cv:
+            self.empty_move = False
             if self.required_since is None:
                 self.required_since = time.monotonic()
             while True:
@@ -125,15 +132,34 @@ class DropWatch:
         return (self.ready and self.last is not None and time.monotonic() - self.last <= .5
                 and (self.sequence is None or self.task.frames.third_fresh(self.sequence, self.last)))
 
-    def admit(self):
-        """Called under task.cv. Keep watching between picking, travel and release."""
+    def both_open(self):
+        """Without live passive feedback, treat either gripper as potentially loaded."""
+        return self.task.poses is not None and self.task.poses.both_open()
+
+    def admit(self, *, empty_move=False):
+        """Only empty travel, lift and homing may run without a fresh detector window."""
         self.task._check()
-        if self.error or not self.fresh():
-            raise HttpError(503, self.error or '第三人称检测未就绪，请检查相机')
         if self.unread:
-            raise HttpError(409, f'疑似掉落，先调用 detect_drops 查看事件 {self.unread}，再判断下一步')
+            raise HttpError(409, f'疑似掉落，先调用 detect_drops(live=true) 查看现场，判断是否掉落及落点（事件 {self.unread}）')
+        if self.error:
+            raise HttpError(503, self.error)
+        self.empty_move = empty_move and self.both_open()
+        if self.empty_move:
+            self.required_since = None
+        elif not self.fresh() or self.start_error:
+            raise HttpError(503, self.start_error or '第三人称检测未就绪，请检查相机')
+        elif self.required_since is None:
+            self.required_since = time.monotonic()
         self.interrupt.clear()
         self.armed = True
+
+    def released(self):
+        """After a release sequence, only actual open feedback can relax the watchdog."""
+        with self.task.cv:
+            if not self.interrupt.is_set():
+                self.empty_move = True
+                if self.both_open():
+                    self.required_since = None
 
     def _interrupt(self):
         self.interrupt.set()
@@ -143,7 +169,7 @@ class DropWatch:
 
     def fail(self, reason):
         with self.task.cv:
-            if self.task.cancel.is_set() or self.error:
+            if self.task.cancel.is_set() or self.error or self.required_since is None:
                 return
             self.error = 'drop_detector_unavailable · ' + reason + '，本轮禁止运动，请检查第三人称相机后重新下达任务'
             self._interrupt()
@@ -170,25 +196,32 @@ class DropWatch:
         with self.task.cv:
             error = self.error or self.start_error
             return dict(state='unavailable' if error else 'ready' if self.fresh() else 'warming',
-                        source=self.source, armed=self.armed, error=error, review_event_id=self.unread)
+                        source=self.source, armed=self.armed, required=self.required_since is not None,
+                        error=error, review_event_id=self.unread)
 
     def review(self, args):
-        """Return sampled evidence from the actual detection window, even after a camera outage."""
+        """Acknowledge only the selected event after obtaining live or archived views."""
         key = args.get('event_id')
-        if args.keys() - {'event_id'} or ('event_id' in args and type(key) is not int):
-            raise HttpError(400, 'detect_drops 仅接受本轮整数 event_id')
+        live = args.get('live', False)
+        if type(live) is not bool or ('event_id' in args and type(key) is not int):
+            raise HttpError(400, 'live 需要布尔值，event_id 需要本轮整数事件编号')
         with self.task.cv:
             self.task._check()
             report = next((r for r in reversed(self.reports) if key is None or r[0]['id'] == key), None)
             if not report and key is not None:
-                raise HttpError(409, '掉落事件不在本轮近期记录中')
+                raise HttpError(409, '掉落事件不在本轮近期记录中。不要追溯旧事件，必要时用 observe_robot 看当前现场')
             result = dict(detector=self.status(), events=[e for e, _ in self.reports])
-        if report:
+        if not report:
+            return result
+        event, history = report
+        result.update(event_id=event['id'], frames=[])
+        if 'operation_id' in event:
+            result['operation_id'] = event['operation_id']
+        if live:
+            result['events'] = [event]
+            self.task.observe_drop(result)
+        else:
             import cv2
-            event, history = report
-            result.update(event_id=event['id'], frames=[])
-            if 'operation_id' in event:
-                result['operation_id'] = event['operation_id']
             for at, seq, image in history[-5:]:
                 ok, jpeg = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 85])
                 if not ok:
@@ -196,11 +229,11 @@ class DropWatch:
                 result['frames'].append(dict(camera='third', camera_frame=seq, kind='drop_history',
                                              age_s=round(time.monotonic() - at, 3),
                                              jpeg=base64.b64encode(jpeg).decode('ascii')))
-            with self.task.cv:
-                if self.unread == event['id']:
-                    self.unread = None
-                    self.task.pending.pop(('object_dropped', None), None)
-                result['detector'] = self.status()
+        with self.task.cv:
+            if self.unread == event['id']:
+                self.unread = None
+                self.task.pending.pop(('object_dropped', None), None)
+            result['detector'] = self.status()
         return result
 
 

@@ -6,7 +6,8 @@ for (const node of document.querySelectorAll('[data-placeholder]')) node.placeho
 for (const node of document.querySelectorAll('[data-label]')) node.setAttribute('aria-label', t(node.dataset.label));
 let profiles = [], state = null, cursor = 0, events = [], cameras = new Map(), generation = -1, busy = false, stopped = false;
 let taskOwner = null;
-let stopping = false, stopNotice = '';
+let stopping = false;
+const stopReports = new Map();
 let posePanel;
 function updatePose(s) {
   const card = $('pose-card');
@@ -152,7 +153,7 @@ function toolResult(entry) {
   catch (error) { return entry.text; } // Text errors and legacy truncated results are still readable.
 }
 function resultSummary(result, status) {
-  if (status === 'running') return t('running');
+  if (status === 'running' || status === 'interrupted') return t(status);
   if (status === 'failed' && typeof result === 'string') return result.split('\n')[0];
   if (result && typeof result === 'object') {
     if (result.error) return String(result.error);
@@ -201,32 +202,24 @@ function resultSummary(result, status) {
     if (result.state === 'succeeded' && result.task_success === 'unknown') return t('executionUnverified');
     if (result.state === 'succeeded') return t('succeeded');
     if (result.state === 'failed') return t('failed');
-    if (result.last_result?.state === 'failed') return t('stateHasFault');
     if (result.message) return String(result.message);
   }
   return t(status === 'failed' ? 'failed' : 'toolReturned');
 }
 function renderChatHint(agent) {
-  const last = agent.motion?.last_result, node = $('chat-hint');
-  const fault = last?.state === 'failed' ? last : null;
-  const signature = JSON.stringify([agent.reason, agent.thinking_error, fault, agent.motion?.motion_enabled, stopNotice]);
+  const node = $('chat-hint');
+  const signature = JSON.stringify([agent.reason, agent.thinking_error, agent.motion?.motion_enabled, stopping]);
   if (node.dataset.hint === signature) return;
-  const opened = node.querySelector('details')?.open;
   node.dataset.hint = signature;
   node.replaceChildren();
-  if (stopNotice) node.append(el('p', '', stopNotice));
+  if (stopping) node.append(el('p', '', t('stopPending')));
   if (agent.reason) node.append(el('p', '', agent.reason));
   if (agent.thinking_error) node.append(el('p', '', t('thinkingUnavailable')));
-  if (fault) {
-    node.append(el('p', '', t('motionFault')), el('p', 'fault-reason', fault.error || t('failed')));
-    if (fault.physical_result === 'unknown' || fault.stop?.physical_stop_confirmed === false) {
-      node.append(el('p', '', t('physicalUnconfirmed')));
-    }
-    const detail = details(fault, t('faultDetails')); detail.open = opened || false; node.append(detail);
-  }
   if (agent.motion?.motion_enabled === false) node.append(el('p', '', t('actuationDisabled')));
-  node.classList.toggle('error', Boolean(fault));
   node.hidden = !node.childNodes.length;
+}
+function unconfirmed(result) {
+  return result?.physical_result === 'unknown' || result?.stop?.physical_stop_confirmed === false;
 }
 const toolLabels = new Map(Object.entries({
   set_alarm_light: 'toolAlarmLight',
@@ -380,8 +373,8 @@ function appendEvents(entries) {
 }
 function render(s) {
   const config = s.config || selected();
-  if (generation !== s.generation) stopNotice = '';
   if (s.generation !== generation) {
+    stopReports.clear();
     wamError = buzzerError = '';
     $('record').checked = false;
     generation = s.generation; contextBase = null; contextDirty = false; $('context-error').hidden = true;
@@ -722,10 +715,36 @@ function renderChat(agent) {
   $('thinking-level').disabled = $('new-session').disabled || !agent.thinking_level || Boolean(taskOwner);
   $('thinking-level').value = agent.thinking_level || 'low';
   if (chatSession !== agent.sessionId) {
+    stopReports.clear();
     chatSession = agent.sessionId;
     followMessages = true;
   }
-  if (renderMessages(agent.messages || [])) followNewContent();
+  const messages = agent.messages || [];
+  if (renderMessages(withStopReports(messages))) followNewContent();
+}
+
+// The operator stop response can outlive an interrupted tool call that never returned.
+function withStopReports(messages) {
+  if (!stopReports.size) return messages;
+  const entries = [];
+  for (const id of stopReports.keys()) {
+    if (!messages.some(message => message.id === id)) stopReports.delete(id);
+  }
+  for (const message of messages) {
+    entries.push(message);
+    const report = stopReports.get(message.id);
+    if (!report) continue;
+    // Cancellation can publish a system message before the stop request returns.
+    if (report.interruptedTool) {
+      for (let i = entries.length - 1; i >= 0 && entries[i].role !== 'user'; i--) {
+        if (entries[i].tool !== report.interruptedTool) continue;
+        if (entries[i].status === 'running') entries[i] = {...entries[i], status: 'interrupted'};
+        break;
+      }
+    }
+    entries.push(report);
+  }
+  return entries;
 }
 
 /** Reconcile one operator transcript without fetching state or issuing commands. */
@@ -743,6 +762,7 @@ export function renderMessages(messages) {
     changed = true;
     const opened = new Map([...node.querySelectorAll('details')].map(d => [d.dataset.kind, d.open]));
     node.className = `chat-entry ${entry.role}`;
+    if (entry.warning) node.classList.add('error');
     node.dataset.entry = signature;
     const result = entry.role === 'tool' ? toolResult(entry) : null;
     const failed = ['failed', 'error'].includes(entry.status) || result?.state === 'failed' || result?.operation?.state === 'failed';
@@ -761,6 +781,7 @@ export function renderMessages(messages) {
         node.append(head);
       }
       node.append(el('p', 'tool-summary', summary));
+      if (failed && unconfirmed(result)) node.append(el('p', 'tool-summary', t('physicalUnconfirmed')));
       if (entry.input !== undefined && entry.input !== null) {
         const empty = typeof entry.input === 'object' && !Object.keys(entry.input).length;
         const detail = details(empty ? t('noArguments') : entry.input, t('toolArguments'));
@@ -772,6 +793,10 @@ export function renderMessages(messages) {
       }
     } else if (entry.text) {
       node.append(entry.role === 'assistant' ? agentReply(entry.text) : el('pre', 'chat-text', entry.text));
+      if (entry.stopResult) {
+        const detail = details(entry.stopResult, t('stopDetails'));
+        detail.dataset.kind = 'stop'; detail.open = opened.get('stop') ?? false; node.append(detail);
+      }
     }
   }
   for (const node of [...messageList.children]) if (!keep.has(node.id)) node.remove();
@@ -843,7 +868,6 @@ $('composer').onsubmit = async e => {
   e.preventDefault();
   const text = $('message').value.trim();
   if (!text || busy || stopping || taskOwner || !state?.agent.connected || state.enabling_arms || state.agent.busy) return;
-  stopNotice = '';
   busy = true; $('send').disabled = $('record').disabled = true;
   const owner = Array.from(crypto.getRandomValues(new Uint8Array(16)), v => v.toString(16).padStart(2, '0')).join('');
   taskOwner = state.agent.motion?.monitoring === undefined ? null : owner;
@@ -874,19 +898,30 @@ function stopSummary(response) {
 }
 $('stop-agent').onclick = async () => {
   if (stopping || $('stop-agent').disabled) return;
-  const epoch = generation;
+  const epoch = generation, session = chatSession;
   stopping = true;
-  stopNotice = t('stopPending');
   const request = api('/api/chat/stop', {});
   renderChat(state.agent);
+  function report(text, response) {
+    if (epoch !== generation || (session && session !== chatSession)) return;
+    const messages = state.agent.messages || [];
+    const tool = response?.interrupted_tool;
+    const result = tool ? response.last_result : null;
+    const anchor = messages.at(-1);
+    if (!anchor) { error(text); return; }
+    const warning = !response || unconfirmed(result) || result?.state === 'failed';
+    stopReports.set(anchor.id, {
+      id: 'stop-' + anchor.id, t: Date.now() / 1000, role: 'system', interruptedTool: tool,
+      text: [text, result?.error, unconfirmed(result) && t('physicalUnconfirmed')].filter(Boolean).join(' '),
+      stopResult: result, warning,
+    });
+  }
   try {
     const result = await request;
-    if (epoch === generation) {
-      taskOwner = null;
-      stopNotice = stopSummary(result);
-    }
+    if (epoch === generation) taskOwner = null;
+    report(stopSummary(result), result);
   } catch (e) {
-    if (epoch === generation) stopNotice = t('stopUnconfirmed') + ' ' + e.message;
+    report(t('stopUnconfirmed') + ' ' + e.message);
   } finally {
     stopping = false;
     renderChat(state.agent);

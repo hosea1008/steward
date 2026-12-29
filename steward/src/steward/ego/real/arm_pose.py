@@ -25,6 +25,7 @@ MDH = (
 SIDES = ('left', 'right')
 FEEDBACK = (*JOINT_IDS, 0x2A8)
 MAX_AGE_S = .3
+OPEN_TOLERANCE_MM = 2
 
 
 def validate_geometry(cfg):
@@ -200,6 +201,7 @@ class PoseStream:
     def __init__(self, config):
         self.cfg = config['arm_pose']
         self.devices = {arm['id']: arm['device'] for arm in config['arms']}
+        self.gripper_max = {arm['id']: arm.get('gripper_max_mm') for arm in config['arms']}
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.history = deque(maxlen=200)
@@ -267,6 +269,37 @@ class PoseStream:
                 rows.append(dict(at_ms=round((now-started)*1000), **{
                     side: dict(joints_deg=list(arm['joints_deg']), gripper_mm=arm['gripper_mm'])
                     for side, arm in pose['arms'].items()}))
+
+    def joint_motion(self):
+        """Report measured multi-sample joint travel, without inferring physical stop or grasp."""
+        with self.lock:
+            now = time.monotonic()
+            rows = [(t, p) for t, p in self.history if now - t <= MAX_AGE_S]
+            if self.error or len(rows) < 3 or rows[-1][0] - rows[0][0] < .1:
+                raise HttpError(503, self.error or '近期双臂关节样本不足')
+        arms = {}
+        for side in SIDES:
+            angles = zip(*(p['arms'][side]['joints_deg'] for _, p in rows))
+            arms[side] = dict(max_joint_span_deg=round(max(max(v)-min(v) for v in angles), 3),
+                              gripper_mm=rows[-1][1]['arms'][side]['gripper_mm'])
+        return dict(samples=len(rows), span_ms=round((rows[-1][0]-rows[0][0])*1000),
+                    age_ms=round((now-rows[-1][0])*1000), arms=arms)
+
+    def both_open(self):
+        """Use three fresh passive samples, never a target or a previous turn's tool result."""
+        with self.lock:
+            if self.error or len(self.history) < 3:
+                return False
+            cutoff = time.monotonic() - MAX_AGE_S
+            for i in range(1, 4):
+                at, pose = self.history[-i]
+                if at < cutoff:
+                    return False
+                for side in SIDES:
+                    limit = self.gripper_max.get(side)
+                    if limit is None or abs(pose['arms'][side]['gripper_mm'] - limit) > OPEN_TOLERANCE_MM:
+                        return False
+            return True
 
     def select(self, at=None):
         with self.lock:

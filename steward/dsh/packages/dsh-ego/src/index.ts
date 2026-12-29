@@ -109,7 +109,7 @@ export interface MonitorRequests {
     interval_s?: number, idle_interval_s?: number, timeout_s?: number, wake_attention?: boolean }
   monitor_wait: ArmSelection & { operation_id?: WamId, timeout_s?: number, cameras?: string }
   monitor_status: Record<string, never>
-  detect_drops: { event_id?: number }
+  detect_drops: { event_id?: number, live?: boolean }
   observe_robot: CameraSelection & ArmSelection
   analyze_scene: CameraSelection & { goal: string, provider: 'local' | 'deepseek' }
   wam_start: WamOperateRequest
