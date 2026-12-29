@@ -29,6 +29,8 @@ test('motion tools use a substitute Ego service and release their registrations'
   try {
     await ctx.plugin(motionTools)
     assert.deepEqual([...definitions.keys()].sort(), ['arms_zero', 'body_stop', 'control_gripper', 'ego_state', 'get_lift_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'query_locations', 'query_materials', 'record_arms_position', 'run_composite_skill', 'set_alarm_light', 'wam_operate'])
+    const concurrentReads = new Set(['get_lift_state', 'get_navigation_state', 'ego_state',
+      'query_materials', 'query_locations', 'list_arms_positions'])
     const composite = { name: 'place_large_in_bin' }
     const nav = { x: 1, y: 2, heading_deg: 90, map_name: 'fixture', timeout_s: 20,
       position_tolerance_m: .05, heading_tolerance_deg: 2, linear_speed_m_s: .5, angular_speed_rad_s: .8 }
@@ -41,6 +43,7 @@ test('motion tools use a substitute Ego service and release their registrations'
     const zero = { timeout_s: 30, speed_percent: 65 }
     const light = {mode: 'attention', reason: '请移除障碍物'}
     for (const [name, args] of [['ego_state', {}], ['set_alarm_light', light], ['get_lift_state', {}], ['query_locations', {count_only: true}], ['query_materials', { queries: ['001', '样品'] }], ['get_navigation_state', { timeout_s: 5 }], ['navigate_to_pose', nav], ['lift_move', lift], ['move_for_duration', timed], ['wam_operate', wam], ['arms_zero', zero], ['control_gripper', grip], ['record_arms_position', pose], ['list_arms_positions', {}], ['load_arms_position', load], ['run_composite_skill', composite], ['body_stop', {}]]) {
+      assert.equal(definitions.get(name).isConcurrencySafe?.(args) === true, concurrentReads.has(name), name)
       const result = await definitions.get(name).execute(args, { signal: controller.signal })
       const expected = { state: 'succeeded' }
       assert.deepEqual(result, name === 'run_composite_skill' ? { evidence: expected, images: [] } : expected)

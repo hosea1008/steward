@@ -77,8 +77,8 @@ def enable_arms(arms, check):
             time.sleep(.02)
 
 
-def go_zero(arms, open_grippers, check, feedback=None, *, speed_percent=DEFAULT_SPEED_PERCENT, commanded=None):
-    """Apply the same joint speed to both arms and require five fresh arrival samples."""
+def go_zero(arms, open_grippers, check, feedback=None, *, speed_percent=DEFAULT_SPEED_PERCENT, commanded=None, on_start=None):
+    """Notify once after both first joint writes. Only five fresh arrival samples confirm completion."""
     if type(speed_percent) is not int or not 1 <= speed_percent <= MAX_SPEED_PERCENT:
         raise ValueError(f'speed_percent 必须是 1–{MAX_SPEED_PERCENT} 的整数')
     check_status(arms, check, preflight=True)
@@ -107,6 +107,9 @@ def go_zero(arms, open_grippers, check, feedback=None, *, speed_percent=DEFAULT_
             if commanded is not None:
                 commanded.add(name)
             arm.JointCtrl(0, 0, 0, 0, 0, 0)
+        if on_start is not None:
+            on_start()
+            on_start = None
         time.sleep(.05)
         samples = {name: joint_sample(arm) for name, arm in arms}
         if any(sample is None for sample in samples.values()):

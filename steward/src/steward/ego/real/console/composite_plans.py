@@ -6,6 +6,7 @@ import yaml
 
 from steward.net import HttpError
 from ..composite import Travel
+from ..composite_flow import compile_flow
 from ..motion import validate_arguments
 from ..drivers.navigation import MAX_LINEAR_SPEED_M_S, MAX_ANGULAR_SPEED_RAD_S
 
@@ -109,7 +110,7 @@ def _travel_stages(steps):
 
 def _parse_block(body, plans):
     data = yaml.load(body, Loader=_Loader)
-    if not isinstance(data, dict) or data.keys() != {'name', 'steps'}:
+    if not isinstance(data, dict) or not {'name', 'steps'} <= data.keys():
         raise ValueError('组合必须包含且仅包含 name 和 steps')
     name, steps = data['name'], data['steps']
     if not isinstance(name, str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}', name):
@@ -118,6 +119,11 @@ def _parse_block(body, plans):
         raise ValueError(f'组合名称重复，{name}')
     if not isinstance(steps, list) or not steps:
         raise ValueError(f'{name} 的 steps 必须是非空列表')
+    if 'for_each' in data:
+        plans[name] = data
+        return
+    if data.keys() != {'name', 'steps'}:
+        raise ValueError('普通组合只支持 name 和 steps')
     if isinstance(steps[0], dict) and 'move_for_duration' in steps[0]:
         plans[name] = _travel_stages(steps)
         return
@@ -153,4 +159,10 @@ def parse(text):
             start = None
     if start is not None:
         raise ValueError(f'第 {start} 行组合声明缺少结束标记')
+    for name, spec in plans.items():
+        if isinstance(spec, dict):
+            try:
+                plans[name] = compile_flow(spec, plans)
+            except ValueError as exc:
+                raise ValueError(f'{name} 声明无效，{exc}') from exc
     return plans

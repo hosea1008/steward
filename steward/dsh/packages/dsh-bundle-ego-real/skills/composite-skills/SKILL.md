@@ -1,6 +1,6 @@
 ---
 name: composite-skills
-description: 真机组合技能目录。需要固定流程时按名称选择，例如快速移动到指定位置（坐标、朝向和升降高度），将右爪持物放入本体采集框，或切换左腕视角看采集框及附近地面。可同时包含普通技能和自动执行的组合。
+description: 真机组合技能目录，含多目标连续执行和 Agent 决策。需要固定流程时按名称选择，例如快速移动到指定位置（坐标、朝向和升降高度），将右爪持物放入本体采集框，或切换左腕视角看采集框及附近地面。可同时包含普通技能和自动执行的组合。
 ---
 
 # 组合技能目录
@@ -75,4 +75,27 @@ steps:
   - parallel:
       - manhattan_navigation: {x: $x, y: $y, heading_deg: $heading_deg, speed: max, timeout_s: 120, position_tolerance_m: 0.05, heading_tolerance_deg: 5}
       - lift_move: {action: height, height_mm: $height_mm, timeout_s: 60}
+```
+
+## 连续执行与决策
+
+整单取料优先用 `run_composite_skill(name="visit_and_pick", items=[...])`。按要求的顺序每种物料一行，先核实库存、库位和地图，按可取数量设 repeat。首次提交前双臂归零、双爪全开，未动过的归零状态复用。只抓住不放、无目标坐标、未解决的掉落或持物问题走单独工具。
+
+- 每行必填 x、y、heading_deg、height_mm、goal、prompt、max_chunks。label 写物料编码，repeat 为正整数，默认 1，展开最多 50 件。goal 按 factory-wam-operation 写监控目标，prompt 和 max_chunks 原样复制预设。禁止传步骤、工具名或表达式。
+- 运行时并行准备监控和移动。实时位置及朝向已达标则不离站，仅在高度超差时调柱。到位后自动启动 WAM。每次返回 awaiting_review 时本件已启动，立即用 `monitor_wait(operation_id=review_id, cameras="head,right_wrist")`，不要重复启动。
+- 确认恰好夹稳所需的一件、整件脱离且可直接入框，按实际大小用 `run_composite_skill(name="visit_and_pick", review_id=本次编号, choice="small"或"large")`，无需另发 wam_finish。该调用结束当前 WAM，等停止和关节反馈，执行所选组合，随即进入下一项。每次只用最新编号。succeeded 才表示整单流程执行结束，按实际入框情况计数。
+- 需补看、可能多抓、掉落或大件未脱离时，先单独结束 WAM 并按现场规程处理。未改变机器人状态、无掉落时可在 WAM 正常结束后选择分支。发生异常、另发运动或手动停止后旧决策失效。根据步骤核对已完成部分，只为剩余需求重新计划，禁止重放整单。
+- 只有声明 return_and_retreat 的连续流程，在上一项开爪、实测双爪全开且已开始双臂归零后，才可按原离站条件同步直退。调柱、横移、旋转和坐标导航仍等归零成功。不要单独并发运动。
+
+```steward-composite
+name: visit_and_pick
+for_each: items
+overlap: return_and_retreat
+steps:
+  - parallel:
+      - skill: {name: move_to_target, x: $x, y: $y, heading_deg: $heading_deg, height_mm: $height_mm}
+      - monitor_manage: {goal: $goal}
+  - wam_start: {prompt: $prompt, max_chunks: $max_chunks}
+  - agent_review:
+      choices: {small: place_small_in_bin, large: place_large_in_bin}
 ```

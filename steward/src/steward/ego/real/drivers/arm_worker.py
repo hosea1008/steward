@@ -133,8 +133,16 @@ def run(request):
                 if request['tool'] == 'load_arms_position':
                     result = restore(arms, devices, request['target'], args, check, commanded=commanded)
                 else:
+                    def notify_zero():
+                        try:
+                            (directory / 'zero-started').touch()
+                        except OSError:
+                            # A missing notification only postpones departure until normal completion.
+                            return
+
                     result = go_zero(arms, args['open_grippers'], check, feedback,
-                                     speed_percent=args['speed_percent'], commanded=commanded)
+                                     speed_percent=args['speed_percent'], commanded=commanded,
+                                     on_start=notify_zero if request.get('notify_zero') else None)
             else:
                 raise ValueError('未知机械臂动作')
         except BaseException as exc:

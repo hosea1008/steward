@@ -159,7 +159,10 @@ def test_zero_without_opening_preserves_gripper_targets(speed):
         def JointCtrl(self, *args): calls.append(('joint', args))
         def GripperCtrl(self, *args): pytest.fail('gripper must not be commanded')
     options = {} if speed is None else {'speed_percent': speed}
+    started = []
+    options['on_start'] = lambda: started.append(sum(c[0] == 'joint' for c in calls))
     result = arm_zero.go_zero([('left', Arm()), ('right', Arm())], False, lambda: None, **options)
+    assert started == [2]
     assert result['arrival_confirmed'] and result['gripper_targets_um'] == {}
     assert len([c for c in calls if c[0]=='joint']) == 10
     expected = 50 if speed is None else speed
@@ -222,7 +225,9 @@ class C_PiperInterface_V2:
     cfg=config(); cfg['wam'].update(python=sys.executable, python_paths=[str(sdk)],
                                     log_dir=str(tmp_path/'logs'), environment={})
     args = dict(ZERO, speed_percent=37)
-    result=ArmWorker(cfg, lambda:False).execute('arms_zero', args)
+    started = threading.Event()
+    result=ArmWorker(cfg, lambda:False).execute('arms_zero', args, zero_started=started)
+    assert started.is_set()
     assert result['state']=='succeeded', result
     assert result['arrival_confirmed'] and result['open_grippers'] is False
     assert result['speed_percent'] == 37

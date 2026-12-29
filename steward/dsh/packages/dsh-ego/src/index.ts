@@ -224,11 +224,14 @@ export interface EgoNavigation {
 /** Optional parameterized motion capability; it does not imply ESim prediction support. */
 export interface EgoMotion {
   /** Execute one registered motion sequence under exclusive ownership of the robot.
-   * @param request - sequence name and, for travel, the complete target in meters, degrees and millimeters.
+   * @param request - name with target coordinates, declared iteration rows, or a single-use review decision.
    * @param signal - cancel pending steps and interrupt active drivers.
    * @returns per-step outcomes. Release and placement require separate verification.
    */
-  runCompositeSkill(request: { name: string, x?: number, y?: number, heading_deg?: number, height_mm?: number }, signal?: AbortSignal): Promise<JsonObject>
+  runCompositeSkill(request: {
+    name: string, x?: number, y?: number, heading_deg?: number, height_mm?: number,
+    items?: JsonObject[], review_id?: string, choice?: string,
+  }, signal?: AbortSignal): Promise<JsonObject>
   /** Send body-frame velocity for a finite interval, then request zero velocity.
    * @param request - direction, optional positive speed (default 0.2, maximum 0.5), duration 0.1–60 s.
    * @param signal - cancellation propagated to a zero command and transport cleanup.

@@ -1,4 +1,5 @@
 """Console-owned motion sequences. Only reviewed groups may overlap on the robot."""
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import math
@@ -24,9 +25,21 @@ class Travel:
 
 def validate(args):
     if (not isinstance(args.get('name'), str) or not args['name']
-            or set(args) - {'name'} not in (set(), _DESTINATION)):
+            or set(args) - {'name'} not in (set(), _DESTINATION, {'items'}, {'review_id', 'choice'})):
         raise HttpError(400, '组合需提供 name，移动组合还需同时提供 x、y、heading_deg 和 height_mm')
     return dict(args)
+
+
+def destination(plan, args, map_name, validate_arguments):
+    """Check both resources before any motion or network I/O."""
+    if not _DESTINATION.issubset(args):
+        raise HttpError(400, '移动组合缺少 x、y、heading_deg 或 height_mm')
+    lift = validate_arguments('lift_move', dict(plan.lift, height_mm=args['height_mm']))
+    if lift['height_mm'] < 150:
+        raise HttpError(400, '移动组合的升降柱高度不得低于 150 mm')
+    goal = validate_arguments('navigate_to_pose', {
+        **plan.route, 'map_name': map_name, 'x': args['x'], 'y': args['y'], 'heading_deg': args['heading_deg']})
+    return lift, goal
 
 
 def prepare(plans, args, load_pose, map_name, validate_arguments, read_locations):
@@ -36,13 +49,7 @@ def prepare(plans, args, load_pose, map_name, validate_arguments, read_locations
         raise HttpError(400, '未知组合，请重新加载 composite-skills 并核对名称')
     plan = plans[name]
     if isinstance(plan, Travel):
-        if not _DESTINATION.issubset(args):
-            raise HttpError(400, '移动组合缺少 x、y、heading_deg 或 height_mm')
-        lift = validate_arguments('lift_move', dict(plan.lift, height_mm=args['height_mm']))
-        if lift['height_mm'] < 150:
-            raise HttpError(400, '移动组合的升降柱高度不得低于 150 mm')
-        goal = validate_arguments('navigate_to_pose', {
-            **plan.route, 'map_name': map_name, 'x': args['x'], 'y': args['y'], 'heading_deg': args['heading_deg']})
+        lift, goal = destination(plan, args, map_name, validate_arguments)
         catalog = read_locations()
         if catalog['state'] != 'succeeded':
             raise HttpError(503, '无法判断离站距离，未移动。' + catalog['error'])
@@ -136,6 +143,9 @@ def _confirmed(tool, args, result):
         return (confirmed
                 and 0 <= result.get('distance_error_m', math.inf) <= args['position_tolerance_m']
                 and 0 <= result.get('heading_error_deg', math.inf) <= args['heading_tolerance_deg'])
+    if tool == 'get_lift_state':
+        return (result.get('speed_rpm') == 0 and result.get('fault_bits') == 0
+                and type(result.get('height_mm')) in (int, float) and math.isfinite(result['height_mm']))
     if tool == 'get_navigation_state':
         return True
     if tool == 'observe_robot':
@@ -151,7 +161,16 @@ def _confirmed(tool, args, result):
     return tool in ('load_arms_position', 'arms_zero') and result.get('arrival_confirmed') is True
 
 
-def run(name, plan, drive, cancelled, operator_stop, *, route_factory, ranger=False):
+@dataclass(frozen=True)
+class Transfer:
+    """A validated next travel that can share the current release sequence's final homing."""
+
+    name: str
+    plan: tuple
+
+
+def run(name, plan, drive, cancelled, operator_stop, *, route_factory, ranger=False,
+        transfer=None, if_needed=False, poses=None):
     """Keep one motion reservation until all stages have settled or the sequence stops."""
     stages, targets = plan
     interrupt = _GroupStop(operator_stop)
@@ -160,12 +179,17 @@ def run(name, plan, drive, cancelled, operator_stop, *, route_factory, ranger=Fa
     def halted():
         return interrupt.is_set() or cancelled()
 
-    def execute(step, route=None, next_goal=None):
+    def execute(step, route=None, next_goal=None, *, zero_started=None, guard=None):
         tool, args = step
         try:
             target = targets[args['name'], args['follow_gripper']] if tool == 'load_arms_position' else None
-            feedback = drive(tool, args, target, halted, interrupt, on_failure=interrupt.failed.set,
-                             route=route, next_goal=next_goal)
+            options = {'zero_started': zero_started} if zero_started is not None else {}
+            def stopped():
+                if guard and not guard():
+                    interrupt.failed.set()
+                return halted()
+            feedback = drive(tool, args, target, stopped, interrupt, on_failure=interrupt.failed.set,
+                             route=route, next_goal=next_goal, **options)
             if not _confirmed(tool, args, feedback):
                 interrupt.failed.set()
                 if feedback.get('state') != 'failed':
@@ -186,18 +210,70 @@ def run(name, plan, drive, cancelled, operator_stop, *, route_factory, ranger=Fa
                 interrupt.failed.set()
         return sample.get('pose')
 
+    def reject(message):
+        interrupt.failed.set()
+        results.append(dict(tool='departure_check', arguments={}, result=dict(state='failed', error=message)))
+
+    def depart(travel, locations, zero=None):
+        # Only an explicit release -> zero transition may overlap a straight retreat.
+        started = threading.Event()
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix='composite-zero') as pool:
+            future = pool.submit(execute, zero, zero_started=started) if zero else None
+            first = read_start(travel.route)
+            pose = first
+            here = False
+            if not halted():
+                goal = travel.route
+                here = (if_needed and math.hypot(first['x']-goal['x'], first['y']-goal['y'])
+                        <= min(.05, goal['position_tolerance_m'])
+                        and angle_error(first['heading_deg'], goal['heading_deg'])
+                        <= min(5, goal['heading_tolerance_deg']))
+                departure = _departure(first, locations, travel.radius_m)
+                departure['target_already_reached'] = here
+                if here:
+                    departure['retreat_required'] = False
+                results[-1]['result']['departure'] = departure
+                if departure['retreat_required']:
+                    if future:
+                        while not future.done() and not halted():
+                            if started.wait(.025) and poses.both_open():
+                                break
+                            if started.is_set():
+                                interrupt.wait(.025)
+                    if not halted() and if_needed and not poses.both_open():
+                        reject('双爪全开反馈不足，未继续离站')
+                    if not halted():
+                        departure['overlap_zero'] = bool(future and not future.done())
+                        results.append(execute(('move_for_duration', travel.retreat),
+                                               guard=poses.both_open if if_needed else None))
+                        if not halted():
+                            pose = read_start(goal)
+            if future:
+                results.append(future.result())
+                if not halted() and not poses.both_open():
+                    reject('归零后未确认双爪全开，已取消后续动作')
+        if halted():
+            return first, pose, ()
+        if here:
+            height = execute(('get_lift_state', {}))
+            results.append(height)
+            if halted() or abs(height['result']['height_mm'] - travel.lift['height_mm']) <= 10:
+                return first, pose, ()
+            return first, pose, ((('lift_move', travel.lift),),)
+        return first, pose, ((('lift_move', travel.lift), ('manhattan_navigation', travel.route)),)
+
+    travel_name = name
     if isinstance(stages, Travel):
-        start = read_start(stages.route)
-        pose = start
-        if not halted():
-            departure = _departure(start, targets, stages.radius_m)
-            results[-1]['result']['departure'] = departure
-            if departure['retreat_required']:
-                results.append(execute(('move_for_duration', stages.retreat)))
-                if not halted():
-                    pose = read_start(stages.route)
-        stages = ((('lift_move', stages.lift), ('manhattan_navigation', stages.route)),)
-    for stage in stages:
+        start, pose, stages = depart(stages, targets)
+    pending = deque(stages)
+    while pending:
+        stage = pending.popleft()
+        if transfer and not pending and not halted():
+            travel_name, if_needed = transfer.name, True
+            start, pose, following = depart(*transfer.plan, zero=stage[0])
+            pending.extend(following)
+            transfer = None
+            continue
         if halted():
             interrupt.failed.set()
             break
@@ -206,13 +282,13 @@ def run(name, plan, drive, cancelled, operator_stop, *, route_factory, ranger=Fa
             continue
         lift, other = stage
         if other[0] == 'manhattan_navigation':
-            allow_shift = (ranger and name == 'move_to_target'
+            allow_shift = (ranger and travel_name == 'move_to_target'
                            and angle_error(start['heading_deg'], other[1]['heading_deg']) <= 5)
             sequence = list(_waypoints(pose, other[1], allow_shift))
         else:
             sequence = [other]
         # Only this travel group owns a shared transport. An inert task is not a dispatched goal.
-        shared = other[0] == 'manhattan_navigation' and name == 'move_to_target' and len(sequence) == 2
+        shared = other[0] == 'manhattan_navigation' and travel_name == 'move_to_target' and len(sequence) == 2
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix='composite-lift') as pool:
             route = route_factory(sequence, halted) if shared else None
             branch = []
@@ -234,6 +310,8 @@ def run(name, plan, drive, cancelled, operator_stop, *, route_factory, ranger=Fa
                                            result=dict(state='failed', error=str(exc))))
             results.extend((future.result(), *branch))
     report = dict(name=name, steps=results)
+    if travel_name != name:
+        report['following_skill'] = travel_name
     frames = (results[-1]['result'].pop('frames', None)
               if results and results[-1]['tool'] == 'observe_robot' else None)
     if any(step['tool'] == 'control_gripper' and step['arguments']['action'] == 'open' for step in results):

@@ -45,6 +45,10 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 `run_composite_skill` 通过 `ctx.ego.motion.runCompositeSkill` 和私有 `/execute` 路由调用本轮的组合技能。模型传名称。快速移动组合还要求完整的 `x`、`y`、`heading_deg` 和 `height_mm`，不能覆盖固定参数或提交步骤。新增流程按[组合声明格式](../dsh-bundle-ego-real/README.md#添加组合技能)编辑技能文档。加载及网页保存时由 [composite_plans.py](../../../src/steward/ego/real/console/composite_plans.py) 校验工具、参数和允许的并行组合。校验失败保留原文与可执行版本。
 
+迭代组合通过相同接口提交 `name` 和 `items`。[composite_flow.py](../../../src/steward/ego/real/composite_flow.py) 逐项复用 Motion 的执行和 WAM 监控。收到 `awaiting_review` 时，主 Agent 用 `review_id` 作为 `monitor_wait` 的操作编号。确认分支后只传 `name`、`review_id`、`choice`。每个编号仅在该轮有效且只能消费一次，其他运动、掉落中断或停止使其失效。失败后按已执行步骤核实现场，不能重放整单。
+
+库存、库位、导航状态、升降状态、姿态列表和缓存状态查询通过 DSH 的 `isConcurrencySafe` 允许并发。同一设备的独占读写仍由 Motion 检查。运动工具只在声明允许的组合内并行。
+
 观察组合把左腕图作为 DSH 图片附件返回，文字中保留步骤状态和帧元数据。和单独观察一样，原始 JPEG 不进入 `last_result` 或控制台日志。姿态未到位时不取图，取图失败不重发运动。
 
 [composite.py](../../../src/steward/ego/real/composite.py) 在运动开始前解析流程引用的全部姿态，Motion 持有一次运动权限。每组动作全部完成、驱动关闭且反馈满足条件后才进入下一组。扩展可执行工具范围时，需同步定义设备占用、允许重叠的动作、完成反馈和同组中断处理。用 `tests/test_real_composite.py`、`tests/test_real_skills.py` 覆盖并行、停止、故障和文档更新，用模拟会话核对模型调用。

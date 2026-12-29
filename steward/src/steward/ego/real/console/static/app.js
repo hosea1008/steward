@@ -157,6 +157,10 @@ function resultSummary(result, status) {
   if (status === 'failed' && typeof result === 'string') return result.split('\n')[0];
   if (result && typeof result === 'object') {
     if (result.error) return String(result.error);
+    if (result.state === 'awaiting_review') return [result.name, result.item + '/' + result.total_items,
+      result.label, t('compositeReview')].join(' · ');
+    if (result.state === 'succeeded' && result.total_items) return result.name + ' · ' +
+      result.completed_items + '/' + result.total_items + ' · ' + t('succeeded');
     if (result.state === 'paused') return [t('paused'), t(result.finish_reason)].join(' · ');
     if (result.state === 'succeeded' && Number.isFinite(result.height_mm) && result.fault_bits != null) {
       return [t('liftEncoder') + ' ' + result.height_mm + ' mm', result.speed_rpm + ' RPM',
@@ -455,7 +459,7 @@ function toolPurpose(entry) {
       if (Array.isArray(args.queries)) parts.push(args.queries.join('、'));
       break;
     case 'run_composite_skill':
-      parts.push(args.name);
+      parts.push(args.name, args.choice);
       if ([args.x, args.y, args.heading_deg, args.height_mm].every(Number.isFinite))
         parts.push(`(${args.x}, ${args.y}) m`, `${args.heading_deg}°`, `${args.height_mm} mm`);
       break;

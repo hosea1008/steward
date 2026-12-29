@@ -13,7 +13,7 @@ import threading
 import time
 
 from steward.net import CancellableHandler, HttpError, JsonServer
-from . import composite, monitoring, observation
+from . import composite, composite_flow, monitoring, observation
 from .token_usage import TokenUsage
 from .lift_origin import LiftOrigin
 from .drivers import arm_position, arm_restore, arm_zero, materials
@@ -112,6 +112,10 @@ class Motion:
         self.monitor_tokens = TokenUsage()
         self.task = None
         self.pending_turn = False
+        self.flow_owner = None
+        self.flow_done = threading.Event()
+        self.flow_done.set()
+        self.reading_navigation = False
         self.waiting_camera = None
         self.http = JsonServer({
             ('POST', '/state'): lambda q, b: self._request(b, lambda: self.state()),
@@ -287,8 +291,9 @@ class Motion:
             raise HttpError(400, '导航状态读取只接受 timeout_s，范围 0.1–30 秒')
         cancelled, done = threading.Event(), threading.Event()
         with self.lock:
-            if self.closed or self.readers:
+            if self.closed or self.reading_navigation or self.recording:
                 raise HttpError(409, '运行时正在关闭或已有设备读取')
+            self.reading_navigation = True
             self.readers[cancelled] = done
         driver = None
         try:
@@ -309,6 +314,7 @@ class Motion:
                 result = {'state': 'failed', 'error': '导航读取连接关闭失败: ' + str(exc)}
             finally:
                 with self.lock:
+                    self.reading_navigation = False
                     del self.readers[cancelled]
                     done.set()
         self.emit('INFO' if result['state'] == 'succeeded' else 'ERROR', 'navigation', '读取底盘导航状态', result)
@@ -424,6 +430,8 @@ class Motion:
             task = self.task
             if not task or not self.accepting or self.closed or peer_gone():
                 raise HttpError(409, '任务已关闭')
+            if tool in ('wam_start', 'monitor_manage') and self.flow_owner not in (None, threading.current_thread()):
+                raise HttpError(409, '组合执行中')
             if tool == 'wam_start':
                 if task is not owner:
                     raise HttpError(409, '所属任务已结束')
@@ -454,25 +462,58 @@ class Motion:
 
     def execute(self, tool, args, peer_gone=lambda: False):
         """Execute one validated operation, with no automatic retry on uncertain results."""
-        turn = self.task
         args = validate_arguments(tool, args)
+        if tool == composite.TOOL:
+            with self.lock:
+                plan = self.composites.get(args['name'])
+                if isinstance(plan, composite_flow.Flow):
+                    task = self.task
+                    if not task or not self.accepting or self.closed or self.flow_owner or not self.enabled:
+                        raise HttpError(409, '组合执行中或任务不可用')
+                    self.flow_owner = threading.current_thread()
+                    self.flow_done.clear()
+            if isinstance(plan, composite_flow.Flow):
+                try:
+                    return composite_flow.run(self, task, args, plan, validate_arguments, peer_gone)
+                finally:
+                    with self.lock:
+                        self.flow_owner = None
+                        self.flow_done.set()
+            if 'items' in args or 'review_id' in args:
+                raise HttpError(400, '普通组合不接受迭代参数')
+        return self._execute(tool, args, peer_gone)
+
+    def _prepare(self, args, peer_gone):
+        return composite.prepare(
+            self.composites, args, lambda name, follow: arm_restore.load(self.config, self.positions_dir, name, follow),
+            self.config['navigation']['map'], validate_arguments, lambda: self.query_locations({}, peer_gone))
+
+    def _execute(self, tool, args, peer_gone, *, transfer=None, in_flow=False):
+        turn = self.task
         target = None
         if tool == 'load_arms_position':
             target = arm_restore.load(self.config, self.positions_dir, args['name'], args['follow_gripper'])
         elif tool == composite.TOOL:
-            target = composite.prepare(
-                self.composites, args, lambda name, follow: arm_restore.load(
-                    self.config, self.positions_dir, name, follow),
-                self.config['navigation']['map'], validate_arguments,
-                lambda: self.query_locations({}, peer_gone))
+            target = self._prepare(args, peer_gone)
+            if in_flow and isinstance(target[0], composite.Travel):
+                self._check_stowed()
         empty_move = (tool in ('navigate_to_pose', 'move_for_duration', 'lift_move', 'arms_zero')
                       or (tool == composite.TOOL and isinstance(target[0], composite.Travel)))
         owner = self._require_camera(empty_move=empty_move)
         with self.lock:
-            if self.task is not owner or owner is not turn:
+            if self.task is not owner or owner is not turn or peer_gone():
                 raise HttpError(409, '所属任务已结束')
             self._reserve(tool, args, empty_move=empty_move)
-        return self._drive(tool, args, target, peer_gone, watch=owner.drops if owner else None)
+        return self._drive(tool, args, target, peer_gone, watch=owner.drops if owner else None,
+                           transfer=transfer, in_flow=in_flow)
+
+    def _check_stowed(self):
+        if not self.poses or not self.poses.both_open():
+            raise HttpError(409, '批量移动前需要双爪全开反馈')
+        arms = self.poses.select()['arms']
+        if any(len(arms[side]['joints_deg']) != 6 or any(not abs(q) <= 1 for q in arms[side]['joints_deg'])
+               for side in ('left', 'right')):
+            raise HttpError(409, '批量移动前双臂未归零')
 
     def _require_camera(self, *, empty_move=False):
         # Camera readers can need the runtime lock during warm-up.
@@ -497,6 +538,8 @@ class Motion:
         with self.lock:
             if not self.enabled or not self.accepting or self.closed:
                 raise HttpError(409, '当前连接不接受运动命令')
+            if self.flow_owner not in (None, threading.current_thread()):
+                raise HttpError(409, '已有组合正在执行')
             if self.recording:
                 raise HttpError(409, '双臂姿态录制期间不能运动')
             if tool in ('lift_move', composite.TOOL) and self.reading_lift:
@@ -510,10 +553,13 @@ class Motion:
             if self.task and self.task.drops:
                 with self.task.cv:
                     self.task.drops.admit(empty_move=empty_move)
+            if self.task:
+                with self.task.cv:
+                    self.task.review = None
             self.done.clear()
             self.active = {'tool': tool, 'arguments': args}
 
-    def _drive(self, tool, args, target, peer_gone, task=None, *, watch=None):
+    def _drive(self, tool, args, target, peer_gone, task=None, *, watch=None, transfer=None, in_flow=False):
         result = None
         frames = None
         # WAM has its own finish protocol. For other drivers combine cancellation
@@ -539,7 +585,8 @@ class Motion:
                 result = dict(state='failed', interrupted=True, not_started=True)
             elif tool == composite.TOOL:
                 result = composite.run(args['name'], target, self._run_driver, cancelled, stop,
-                                       route_factory=self._route_driver, ranger=self.config['model'] == 'agilex-cobot-magic')
+                                       route_factory=self._route_driver, ranger=self.config['model'] == 'agilex-cobot-magic',
+                                       transfer=transfer, if_needed=in_flow, poses=self.poses)
                 # Only the requesting tool receives JPEGs. Keep status and event logs image-free.
                 frames = result.pop('frames', None)
             elif tool == 'wam_operate' and watch and not task:
@@ -586,7 +633,7 @@ class Motion:
         return factory(self.config['navigation'], cancelled)
 
     def _run_driver(self, tool, args, target, cancelled, operator_stop, task=None, *,
-                    on_failure=lambda: None, route=None, next_goal=None, finish=None):
+                    on_failure=lambda: None, route=None, next_goal=None, finish=None, zero_started=None):
         """Stop on failure. The composite closes a shared route after its last attempted leg."""
         driver = None
         result = None
@@ -596,6 +643,10 @@ class Motion:
             self.emit('INFO', 'motion', '开始执行 ' + ('wam_start' if task else tool), args)
             if tool == 'get_navigation_state':
                 result = self.read_navigation_state(args, cancelled)
+            elif tool == 'get_lift_state':
+                sample = self._open_lift(cancelled).read_status_once()
+                result = dict(state='succeeded', height_mm=sample['height'], fault_bits=sample['fault_bits'],
+                              speed_rpm=sample['speed_rpm'])
             elif tool == 'observe_robot':
                 frames = self.frames.after_motion(args['cameras'], cancelled, self.config['request_timeout_s'])
                 result = dict(state='succeeded', frames=frames)
@@ -611,6 +662,8 @@ class Motion:
                 options = dict(finish=task.finish, progress=task.progress) if task else {}
                 if finish is not None:
                     options.update(finish=finish, progress=lambda _: None)
+                if zero_started is not None:
+                    options['zero_started'] = zero_started
                 if target is not None:
                     options['target'] = target
                 result = driver.execute(tool, args, operator_stop=operator_stop, **options)
@@ -684,6 +737,8 @@ class Motion:
         for _, done in readers:
             if not done.wait(10):
                 raise HttpError(504, '设备只读连接尚未关闭')
+        if not self.flow_done.wait(20):
+            raise HttpError(504, '组合执行尚未结束，请现场核实')
         if not self.done.wait(20):
             raise HttpError(504, '停止等待超时，请现场检查或使用急停')
         state = self.state()

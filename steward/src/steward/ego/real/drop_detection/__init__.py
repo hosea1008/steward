@@ -22,6 +22,7 @@ class DropWatch:
         self.batch = deque(maxlen=13)
         self.reports = deque(maxlen=8)
         self.interrupt = threading.Event()
+        self.interrupt_count = 0
         self.error = self.unread = self.last = None
         self.armed = self.ready = False
         self.empty_move = False
@@ -162,6 +163,8 @@ class DropWatch:
                     self.required_since = None
 
     def _interrupt(self):
+        self.interrupt_count += 1
+        self.task.review = None
         self.interrupt.set()
         if self.task._active():
             self.task.operation['state'] = 'finishing'

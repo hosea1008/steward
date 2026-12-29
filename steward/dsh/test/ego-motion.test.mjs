@@ -65,6 +65,9 @@ test('console native calls carry tool descriptions and the saved context on ever
           ? {frames: ['head', 'left_wrist', 'right_wrist', 'third', 'arm_skeleton'].map(camera => ({camera, jpeg}))}
         : body.tool === 'observe_robot' ? {arm_state: {frame: 'lift_mount_midpoint', arms: {left: {gripper_mm: 61}}}}
         : body.tool === 'wam_start' ? {operation_id: '0123456789abcdef0123', state: 'running'}
+        : body.tool === 'run_composite_skill' && body.arguments.name === 'visit_and_pick'
+          ? body.arguments.items ? {state: 'awaiting_review', review_id: 'fixture-id', choices: ['small']}
+            : {state: 'succeeded', completed_items: 1, total_items: 1}
         : body.tool === 'run_composite_skill' && body.arguments.name === 'move_to_target' ? {state: 'succeeded', name: 'move_to_target'}
         : body.tool === 'run_composite_skill' && body.arguments.name === 'observe_collection_bin'
           ? {state: 'succeeded', name: body.arguments.name, frames: [{camera: 'left_wrist', frame_id: 'after-pose', jpeg: cameraFrame(4)}]}
@@ -90,13 +93,13 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.deepEqual(request.tools.map(t => t.function.name).sort(), toolNames)
       const step = modelRequests.length
       const providers = name => request.tools.find(t => t.function.name === name).function.parameters.properties.provider.enum
-      const vision = step === 38 ? ['local', 'deepseek'] : ['deepseek']
+      const vision = step === 40 ? ['local', 'deepseek'] : ['deepseek']
       assert.deepEqual(providers('analyze_scene'), vision)
       assert.deepEqual(providers('monitor_manage'), ['events', ...vision])
       modelRequestTimes.push(Date.now())
       modelRequests.push(request)
-      assert.ok(step <= 38)
-      const effort = step < 15 ? 'low' : step < 17 ? undefined : step < 38 ? 'max' : 'high'
+      assert.ok(step <= 40)
+      const effort = step < 15 ? 'low' : step < 17 ? undefined : step < 40 ? 'max' : 'high'
       assert.equal(request.thinking.type, effort ? 'enabled' : 'disabled')
       assert.equal(request.reasoning_effort, effort)
       const currentUser = request.messages.filter(m => m.role === 'user' && typeof m.content === 'string'
@@ -215,6 +218,15 @@ test('console native calls carry tool descriptions and the saved context on ever
       if (step === 34) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /库位11.*heading_deg.*height_mm/)
       calls[35] = { name: 'detect_drops', arguments: {live: true} }
       calls[36] = { name: 'run_composite_skill', arguments: {name: 'observe_collection_bin'} }
+      calls[37] = { name: 'run_composite_skill', arguments: { name: 'visit_and_pick', items: [
+        { label: '001', x: 2, y: -1, heading_deg: 75, height_mm: 250, goal: 'watch grip', prompt: 'fixture pick', max_chunks: 4 },
+      ] } }
+      calls[38] = { name: 'run_composite_skill', arguments: { name: 'visit_and_pick', review_id: 'fixture-id', choice: 'small' } }
+      if (step === 38 || step === 39) {
+        assert.deepEqual(requests.at(-1).arguments, calls[step - 1].arguments)
+        const result = JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1))
+        assert.match(result, step === 38 ? /awaiting_review.*fixture-id/ : /completed_items/)
+      }
       if (step === 37) {
         const image = JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1))
         assert.match(image, /observe_collection_bin.*left_wrist.*after-pose/)
@@ -306,8 +318,8 @@ test('console native calls carry tool descriptions and the saved context on ever
     'http://127.0.0.1:' + runtime.address().port, 'http://127.0.0.1:' + gateway.address().port,
   ], { env: { ...env, PYTHONPATH: join(root, 'src') }, timeout: 75000 }).catch(error => { throw failure || error })
   if (failure) throw failure
-  assert.equal(modelRequests.length, 39)
-  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/lift-state', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'monitor_wait', 'monitor_wait', 'wam_finish', 'observe_robot', 'wam_status', 'observe_robot', '/lift-state', '/lift-state', '/lift-state', 'run_composite_skill', '/query-materials', '/query-locations', 'run_composite_skill', 'detect_drops', 'run_composite_skill'])
+  assert.equal(modelRequests.length, 41)
+  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/lift-state', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'monitor_wait', 'monitor_wait', 'wam_finish', 'observe_robot', 'wam_status', 'observe_robot', '/lift-state', '/lift-state', '/lift-state', 'run_composite_skill', '/query-materials', '/query-locations', 'run_composite_skill', 'detect_drops', 'run_composite_skill', 'run_composite_skill', 'run_composite_skill'])
   const transcript = JSON.parse(stdout)
   let received = 0
   for (const [turn, count] of [[transcript.first, 15], [transcript.second, 2]]) {
@@ -323,7 +335,7 @@ test('console native calls carry tool descriptions and the saved context on ever
   }
   assert.equal(transcript.first.agents.robot.sessionId, transcript.second.agents.robot.sessionId)
   assert.notEqual(transcript.second.agents.robot.sessionId, transcript.third.agents.robot.sessionId)
-  const snapshot = { thinkingByTurn: [0, 15, 17, 38].map(i => modelRequests[i].reasoning_effort || 'off'),
+  const snapshot = { thinkingByTurn: [0, 15, 17, 40].map(i => modelRequests[i].reasoning_effort || 'off'),
     automaticLights: modelRequests[0].messages.filter(m => ['system', 'developer'].includes(m.role))
       .map(m => m.content).join('\n').match(/控制台自动管理空闲绿灯常亮[^。]+。/)?.[0],
     recordedInferences: [transcript.first.inferences.length, transcript.second.inferences.length],
@@ -339,6 +351,8 @@ test('console native calls carry tool descriptions and the saved context on ever
     gripperResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'control_gripper').text),
     poseListResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'list_arms_positions').text),
     timedMoveResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'move_for_duration').text),
+    iterations: transcript.third.messages.filter(e => e.tool === 'run_composite_skill' && e.input.name === 'visit_and_pick')
+      .map(e => ({ input: e.input, result: JSON.parse(e.text) })),
     observationResult: JSON.parse(transcript.third.messages.find(e => e.tool === 'run_composite_skill'
       && e.input.name === 'observe_collection_bin').text),
     compositeSkill: transcript.third.messages.find(e => e.role === 'tool' && e.tool === 'skill').input,

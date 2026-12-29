@@ -97,6 +97,7 @@ class Task:
         self.revision = 0
         self.workers = []
         self.operation = None
+        self.review = None
         self.head_since = None
         self.grasp_started = False
         self.finish = threading.Event()

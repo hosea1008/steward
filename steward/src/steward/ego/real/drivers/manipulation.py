@@ -65,13 +65,15 @@ class ArmWorker:
         self.process = None
         self.result = None
 
-    def execute(self, tool, args, *, target=None, finish=None, progress=None, operator_stop=None):
+    def execute(self, tool, args, *, target=None, finish=None, progress=None, operator_stop=None, zero_started=None):
         cfg = self.config['wam']
         root = Path(cfg['log_dir']).expanduser().resolve()
         root.mkdir(parents=True, exist_ok=True)
         directory = Path(tempfile.mkdtemp(prefix=tool + '-', dir=root))
         result_path = directory / 'result.json'
         request = {'tool': tool, 'arguments': args, 'config': self.config, 'directory': str(directory)}
+        if zero_started is not None:
+            request['notify_zero'] = True
         if tool == 'load_arms_position':
             request['target'] = target
         if finish is not None:
@@ -114,6 +116,9 @@ class ArmWorker:
                         reason = '调用已取消'
                     self._terminate()
                     break
+                if zero_started is not None and (directory / 'zero-started').exists():
+                    zero_started.set()
+                    zero_started = None
                 if finish is not None:
                     if finish.is_set() and not sent:
                         (directory / 'finish').touch()

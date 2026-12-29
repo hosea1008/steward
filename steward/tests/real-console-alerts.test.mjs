@@ -35,3 +35,10 @@ test('a historical failure never pins an alert above the composer, but live rest
   render({motion: {...motion, motion_enabled: false}});
   assert.deepEqual(node.childNodes, ['actuationDisabled']);
 });
+
+test('the operator sees the active item during WAM and the total after the final branch', () => {
+  const summary = vm.runInNewContext(section('function resultSummary(', '\n}') + '\n}\nresultSummary', {t: key => key});
+  const base = {name: 'pick', total_items: 3};
+  assert.equal(summary({...base, state: 'awaiting_review', item: 2, label: 'B'}), 'pick · 2/3 · B · compositeReview');
+  assert.equal(summary({...base, state: 'succeeded', completed_items: 3}), 'pick · 3/3 · succeeded');
+});
