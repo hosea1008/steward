@@ -201,13 +201,14 @@ function resultSummary(result, status) {
     if (result.state === 'succeeded' && result.task_success === 'unknown') return t('executionUnverified');
     if (result.state === 'succeeded') return t('succeeded');
     if (result.state === 'failed') return t('failed');
-    if (result.fault) return t('stateHasFault');
+    if (result.last_result?.state === 'failed') return t('stateHasFault');
     if (result.message) return String(result.message);
   }
   return t(status === 'failed' ? 'failed' : 'toolReturned');
 }
 function renderChatHint(agent) {
-  const fault = agent.motion?.fault, node = $('chat-hint');
+  const last = agent.motion?.last_result, node = $('chat-hint');
+  const fault = last?.state === 'failed' ? last : null;
   const signature = JSON.stringify([agent.reason, agent.thinking_error, fault, agent.motion?.motion_enabled, stopNotice]);
   if (node.dataset.hint === signature) return;
   const opened = node.querySelector('details')?.open;
@@ -232,7 +233,7 @@ const toolLabels = new Map(Object.entries({
   run_composite_skill: 'toolComposite', move_for_duration: 'toolTimedMove', wam_operate: 'toolWam', arms_zero: 'toolArmsZero',
   navigate_to_pose: 'toolNavigate', lift_move: 'toolLift', get_lift_state: 'toolLiftState', control_gripper: 'toolGripper',
   list_arms_positions: 'toolListArms', record_arms_position: 'toolRecordArms', load_arms_position: 'toolLoadArms',
-  query_locations: 'toolLocations', query_materials: 'toolMaterials', clear_motion_fault: 'toolClearFault', get_navigation_state: 'toolNavigationState',
+  query_locations: 'toolLocations', query_materials: 'toolMaterials', get_navigation_state: 'toolNavigationState',
 }));
 function renderTools(agent) {
   const names = agent.motion?.tools || [], container = $('supported-tools'), signature = JSON.stringify(names);
@@ -513,7 +514,6 @@ function toolPurpose(entry) {
   return parts.filter(Boolean).join(' · ');
 }
 const contextFields = new Map([
-  ['clear_motion_fault', ['clearReason', 'reason']],
   ['monitor_manage', ['monitorGoal', 'goal']],
   ['analyze_scene', ['sceneGoal', 'goal']],
   ['wam_start', ['wamInstruction', 'prompt']],
@@ -815,7 +815,7 @@ $('connect').onclick = () => action('/api/connect', {id: $('robot').value});
 $('disconnect').onclick = () => action('/api/disconnect', {});
 $('enable-arms').onclick = async () => {
   if ($('enable-arms').disabled || busy) return;
-  const request = {generation, nonce: state.enable_nonce, fault_id: state.agent.motion.fault_id};
+  const request = {generation, nonce: state.enable_nonce};
   const notice = $('enable-result');
   busy = enablingArms = true;
   render({...state, events: []});
@@ -824,8 +824,7 @@ $('enable-arms').onclick = async () => {
     if (result.state !== 'succeeded') throw new Error(result.error || t('requestFailed'));
     notice.classList.remove('error');
     notice.textContent = (result.activation?.ok ? t('systemActivated') : '')
-      + t('enabledArms') + (result.cleared_fault_id ? t('enabledCleared') : '')
-      + (result.fault_remaining ? t('enabledRemaining') : '');
+      + t('enabledArms');
   } catch (e) {
     notice.classList.add('error');
     notice.textContent = t('enableFailed') + ' ' + e.message;

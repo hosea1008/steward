@@ -5,7 +5,7 @@ description: 真机组合技能目录。需要固定流程时按名称选择，�
 
 # 组合技能目录
 
-普通流程按需组合使用。`steward-composite` 声明的流程用一次 `run_composite_skill` 执行。运行时按顺序推进，`parallel` 组内并行执行，全部成功后进入下一步。禁止重复下发内部动作。中断时查看 `steps` 和当前状态，先分清已完成的部分，故障锁或人工停止期间不继续运动。
+普通流程按需组合使用。`steward-composite` 声明的流程用一次 `run_composite_skill` 执行。运行时按顺序推进，`parallel` 组内并行执行，全部成功后进入下一步。禁止重复下发内部动作。中断时查看 `steps` 和当前状态，先分清已完成的部分，设备仍有故障、停稳未确认或人工停止时不继续运动。
 
 ## 将右爪持有的物体放入本体采集框
 
@@ -37,14 +37,15 @@ steps:
 
 ## 移动到目标位置
 
-需要快速移动并调节升降柱时使用。调用前双臂须已归零，归零后未动臂就不重复归零。调用一次 `run_composite_skill(name="move_to_target", x=目标X, y=目标Y, heading_deg=朝向角度, height_mm=升降高度)`。从库位查询、操作员或任务上下文取得当前地图的 X、Y（米）、相对地图 +X 的朝向（−180 至 180 度）和已建立零点的升降柱目标高度（150–750 整数毫米）。缺项、地图不匹配或已知后退受阻时不执行。只要求底盘导航、原地采集或入框时不使用此组合。
+需要快速移动并调节升降柱时使用。调用前双臂须已归零，归零后未动臂就不重复归零。调用一次 `run_composite_skill(name="move_to_target", x=目标X, y=目标Y, heading_deg=朝向角度, height_mm=升降高度)`。从库位查询、操作员或任务上下文取得当前地图的 X、Y（米）、相对地图 +X 的朝向（−180 至 180 度）和已建立零点的升降柱目标高度（150–750 整数毫米）。缺项、地图不匹配或需要后退但已知后方受阻时不执行。只要求底盘导航、原地采集或入框时不使用此组合。
 
-组合已包含离开工位的安全后退，禁止额外后退、重复导航或另发升降指令。后退一次，名义 0.5 米，随后重新定位。按先 X 后 Y 执行。起终朝向差不超过 5° 且车身横向与对应地图轴对齐时，运行时自动横移该段，指令最高 0.3 m/s，遇阻停止，不会绕障。其他路段走 NAVIS 坐标导航，平移、旋转上限分别为 0.5 m/s、0.8 rad/s。升降与整段导航并行并等待双方成功。按返回反馈汇报最终位姿和实测高度，后退距离和严格直角轨迹均无实测保证。
+组合自动查询全部库位（含空库位），用出发时实时定位计算与同一地图最近库位的平面直线距离。仅距离 ≤ 1 米时后退一次，名义 30 厘米（0.2 m/s × 1.5 秒），随后重新定位。更远时直接导航。查询失败不移动。禁止额外后退、重复导航或另发升降指令。按先 X 后 Y 执行。起终朝向差不超过 5° 且车身横向与对应地图轴对齐时，运行时自动横移该段，指令最高 0.3 m/s，遇阻停止，不会绕障。其他路段走 NAVIS 坐标导航，平移、旋转上限分别为 0.5 m/s、0.8 rad/s。升降与整段导航并行并等待双方成功。按返回反馈汇报最终位姿和实测高度，后退距离和严格直角轨迹均无实测保证。
 
 ```steward-composite
 name: move_to_target
 steps:
-  - move_for_duration: {direction: backward, speed: 0.2, duration_s: 2.5}
+  - if_within_location_m: 1
+    move_for_duration: {direction: backward, speed: 0.2, duration_s: 1.5}
   - parallel:
       - manhattan_navigation: {x: $x, y: $y, heading_deg: $heading_deg, speed: max, timeout_s: 120, position_tolerance_m: 0.05, heading_tolerance_deg: 5}
       - lift_move: {action: height, height_mm: $height_mm, timeout_s: 60}

@@ -11,7 +11,7 @@ import { promisify } from 'node:util'
 import { launchProfile } from './profile-test.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
-const toolNames = ['detect_drops', 'set_alarm_light', 'query_locations', 'query_materials', 'arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_lift_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'run_composite_skill', 'skill', 'wam_operate', 'monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait', 'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish'].sort()
+const toolNames = ['detect_drops', 'set_alarm_light', 'query_locations', 'query_materials', 'arms_zero', 'body_stop', 'control_gripper', 'ego_state', 'get_lift_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'run_composite_skill', 'skill', 'wam_operate', 'monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait', 'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish'].sort()
 const jpeg = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAgACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ/AAAAAAAB//9k='
 // Two legal JPEG comment segments approximate the deployed camera size without storing photos.
 function cameraFrame(batch) {
@@ -51,7 +51,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       requests.push({ path: req.url, ...body })
       const frame = body.tool === 'monitor_wait' ? cameraFrame(++waits) : jpeg
       res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify(req.url === '/state' ? { mode: 'fake', map_name: 'fixture-map', fault_id: 'fixture-fault', fault: {error: 'fixture failure'} }
+      res.end(JSON.stringify(req.url === '/state' ? { mode: 'fake', map_name: 'fixture-map', last_result: {state: 'failed', error: 'fixture failure'} }
         : body.tool === 'detect_drops' ? {event_id: 7, frames: Array.from({length: 5}, (_, i) =>
           ({camera: 'third', kind: 'drop_history', camera_frame: i * 3, jpeg}))}
         : body.tool === 'monitor_wait' ? {events: waits === 3
@@ -145,6 +145,9 @@ test('console native calls carry tool descriptions and the saved context on ever
         assert.match(loaded, /明确错框、错料或已抓稳.*只发 .*wam_finish.*不等收臂.*运行期间不调用 .*query_materials.*query_locations.*操作终态/)
         assert.match(loaded, /right_arm_retracted.*right_arm_retracted_down.*核对本次头部序列和右腕/)
         assert.match(loaded, /抓稳一件.*wam_finish.*不等 WAM 自行开爪或入框/)
+        assert.match(loaded, /结束取图.*大件用 .*monitor_wait.*head,right_wrist,third.*缺第三人称时用 .*observe_robot/)
+        assert.match(loaded, /近乎竖直.*下缘仍抵在源箱沿.*未脱离/)
+        assert.match(loaded, /下缘贴近箱沿.*observe_robot.*third.*收臂事件ID.*对照终态.*判为未脱离/)
         assert.match(loaded, /重力.*夹持点下方.*优先怀疑远端.*托住/)
         assert.match(loaded, /先侧立.*摊平.*不能单独决定后退/)
         assert.match(loaded, /远端越过前沿.*同一角度的静止画面不能消除遮挡/)
@@ -153,7 +156,11 @@ test('console native calls carry tool descriptions and the saved context on ever
         assert.match(loaded, /允许 WAM 自主重试/)
         assert.match(loaded, /用完预算仍未取到.*自主重新发起/)
         assert.match(loaded, /掉进采集框计一件/)
-        assert.match(loaded, /仅在有意外掉落迹象.*落点或掉落件数.*才用左腕看框/)
+        assert.match(loaded, /先查第三人称全画面.*画面边角.*不预设落点/)
+        assert.match(loaded, /序列止于触发时刻.*observe_robot.*third.*本次掉落事件ID.*offset_s=1/)
+        assert.match(loaded, /源箱仍有同类物料不能证明掉回源箱.*去向未明.*不据此重试/)
+        assert.match(loaded, /有意外掉落迹象且第三人称无法确认落点或掉落件数时，必须.*加载左臂观察姿态.*用左腕看框/)
+        assert.match(loaded, /看框后仍无法判断是否落地.*load_arms_position.*左臂观察采集框附近地面.*observe_robot.*left_wrist/)
         assert.match(loaded, /伸出采集框边缘、挂在采集框沿都算入框，无需复查/)
         assert.match(loaded, /持物后退一次.*50 cm.*0\.2 m\/s.*2\.5 秒.*确认整件已脱离且仍夹稳再下放/)
         assert.match(loaded, /已滑脱或空爪时不执行持物后退/)
@@ -169,7 +176,7 @@ test('console native calls carry tool descriptions and the saved context on ever
         { name: 'skill', arguments: {name: 'manhattan-navigation'} },
         { name: 'ego_state', arguments: {} },
         { name: 'get_navigation_state', arguments: {timeout_s: 5} },
-        { name: 'clear_motion_fault', arguments: {fault_id: 'fixture-fault', operator_confirmed_stopped: true, reason: '操作员已确认停稳并检查现场'} },
+        { name: 'get_lift_state', arguments: {} },
         { name: 'navigate_to_pose', arguments: {x: 1.2, y: -0.4, heading_deg: 90, map_name: 'fixture-map', timeout_s: 20, position_tolerance_m: 0.05, heading_tolerance_deg: 2, linear_speed_m_s: .5, angular_speed_rad_s: .8} },
         { name: 'lift_move', arguments: {action: 'height', height_mm: 220, speed_rpm: 350, timeout_s: 15} },
         { name: 'skill', arguments: {name: 'factory-wam-operation'} },
@@ -212,7 +219,7 @@ test('console native calls carry tool descriptions and the saved context on ever
         assert.match(skill, /parallel:.*height_mm: 150.*load_arms_position.*follow_gripper: false.*control_gripper.*arms_zero:.*open_grippers: false/s)
         assert.match(skill, /run_composite_skill.*并行执行.*steward-composite.*name: place_small_in_bin/s)
         assert.match(skill, /name: fixture_open/)
-        assert.match(skill, /移动到目标位置.*name: move_to_target.*move_for_duration.*manhattan_navigation.*height_mm: \$height_mm/s)
+        assert.match(skill, /移动到目标位置.*name: move_to_target.*if_within_location_m: 1.*move_for_duration.*speed: 0\.2, duration_s: 1\.5.*manhattan_navigation.*height_mm: \$height_mm/s)
         assert.match(skill, /起终朝向差不超过 5°.*自动横移.*0\.3 m\/s.*遇阻停止/)
         assert.match(skill, /右臂下放小物体姿态/)
         assert.match(skill, /右臂下放大物体姿态/)
@@ -284,7 +291,7 @@ test('console native calls carry tool descriptions and the saved context on ever
   ], { env: { ...env, PYTHONPATH: join(root, 'src') }, timeout: 75000 }).catch(error => { throw failure || error })
   if (failure) throw failure
   assert.equal(modelRequests.length, 38)
-  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'monitor_wait', 'monitor_wait', 'wam_finish', 'observe_robot', 'wam_status', 'observe_robot', '/lift-state', '/lift-state', '/lift-state', 'run_composite_skill', '/query-materials', '/query-locations', 'run_composite_skill', 'detect_drops'])
+  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/lift-state', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'monitor_wait', 'monitor_wait', 'wam_finish', 'observe_robot', 'wam_status', 'observe_robot', '/lift-state', '/lift-state', '/lift-state', 'run_composite_skill', '/query-materials', '/query-locations', 'run_composite_skill', 'detect_drops'])
   const transcript = JSON.parse(stdout)
   let received = 0
   for (const [turn, count] of [[transcript.first, 15], [transcript.second, 2]]) {
@@ -309,8 +316,8 @@ test('console native calls carry tool descriptions and the saved context on ever
       return { retained: (history.match(/data:image\/jpeg;base64,/g) ?? []).length,
         omitted: (history.match(/image omitted to fit request image limits/g) ?? []).length }
     }),
-    heldRetreat: transcript.first.messages.find(e => e.tool === 'skill' && e.input.name === 'factory-wam-operation')
-      .text.split('\n').find(line => line.includes('持物后退一次')),
+    sourceBinClearance: transcript.first.messages.find(e => e.tool === 'skill' && e.input.name === 'factory-wam-operation')
+      .text.split('\n').filter(line => /结束取图|先看第三人称的源箱前沿|警惕下缘仍受托|看远端是否一起移动|持物后退一次/.test(line)),
     toolDefinitions: modelRequests[0].tools.map(t => t.function), requests,
     toolCalls: transcript.first.messages.filter(e => e.role === 'tool').map(e => ({ tool: e.tool, input: e.input, status: e.status })),
     gripperResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'control_gripper').text),

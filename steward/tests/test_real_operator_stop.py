@@ -96,7 +96,7 @@ def test_web_client_configuration_ownership_and_failure(website, outcome, expect
             assert result['state'] == 'succeeded' and result['finish_reason'] == 'budget'
             assert result['task_success'] == 'unknown' and result['report']['completed_chunks'] == 128
         else:
-            assert result['state'] == 'failed' and motion.fault_id
+            assert result['state'] == 'failed' and motion.last_result == result
     finally:
         motion.close()
 
@@ -116,7 +116,7 @@ def test_web_finish_waits_for_exit_without_fault(website):
         assert motion.done.wait(4)
         result = motion.monitor('wam_status', ref)
         assert result['state'] == 'succeeded' and result['finish_reason'] == 'web_finish'
-        assert result['stop']['command_stream_stopped'] and not motion.fault_id
+        assert result['stop']['command_stream_stopped']
         assert web.calls == ['save', 'start', 'stop'] and not web.running
     finally:
         motion.close()
@@ -135,7 +135,7 @@ def test_web_leave_during_start_stops_client_once(website):
         assert motion.cancel.wait(1)
         web.during_start.set()
         thread.join(5)
-        assert motion.done.is_set() and motion.fault_id
+        assert motion.done.is_set() and motion.last_result['state'] == 'failed'
         assert not web.running and web.calls == ['save', 'start', 'stop']
     finally:
         motion.close()
@@ -169,7 +169,7 @@ def test_stop_button_interrupts_wam_without_disabling_arms(website, monitored):
         result = state['last_result']
         assert result['finish_reason'] == 'operator_stop' and not result['execution_complete']
         assert result['stop']['command_stream_stopped'] and not result['stop']['physical_stop_confirmed']
-        assert state['fault_id'] and not result['stop']['electronic_estop_requested']
+        assert state['last_result']['state'] == 'failed' and not result['stop']['electronic_estop_requested']
         assert web.calls == ['save', 'start', 'stop'] and not web.running
         with pytest.raises(HttpError):
             motion.execute('wam_operate', args)

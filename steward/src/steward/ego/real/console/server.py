@@ -42,12 +42,11 @@ def make_server(console: Console, port: int = 8400, host: str = '0.0.0.0') -> Js
         return console.control_wam(body['generation'], body['nonce'], body['action'])
 
     def enable_arms(query, body):
-        if (not isinstance(body, dict) or body.keys() != {'generation', 'nonce', 'fault_id'}
+        if (not isinstance(body, dict) or body.keys() != {'generation', 'nonce'}
                 or type(body['generation']) is not int or not isinstance(body['nonce'], str)
-                or not body['nonce'].isascii()
-                or (body['fault_id'] is not None and not isinstance(body['fault_id'], str))):
+                or not body['nonce'].isascii()):
             raise HttpError(400, '无效的双臂使能请求')
-        return console.enable_arms(body['generation'], body['nonce'], body['fault_id'])
+        return console.enable_arms(body['generation'], body['nonce'])
 
     def chat(query, body):
         if not isinstance(body, dict) or not isinstance(body.get('text'), str) or len(body['text']) > 32000:

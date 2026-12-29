@@ -63,13 +63,6 @@ export interface LiftMoveRequest {
   timeout_s: number
 }
 
-/** Acknowledgement of one current software fault after operator inspection; no hardware reset. */
-export interface ClearMotionFaultRequest {
-  fault_id: string
-  operator_confirmed_stopped: boolean
-  reason: string
-}
-
 /**
  * Real WAM requests supply the prompt and chunk limit to the configured client.
  */
@@ -190,7 +183,7 @@ export const alarmLightModes = [
   'off', 'idle', 'running', 'attention',
 ] as const
 
-/** Optional operator signal independent of the robot motion fault latch. */
+/** Optional operator signal independent of robot motion. */
 export interface EgoAlarmLight {
   /** Send one signal. A successful write cannot confirm physical output.
    * @param request - signal preset and the intervention reason for attention.
@@ -259,12 +252,6 @@ export interface EgoMotion {
    * @returns runtime outcome including failure and available stop feedback.
    */
   moveLift(request: LiftMoveRequest, signal?: AbortSignal): Promise<JsonObject>
-  /** Clear only the identified software latch while retaining failure evidence.
-   * @param request - current fault identity, operator stop confirmation and inspection reason.
-   * @param signal - caller cancellation; after a lost response, inspect state instead of assuming failure.
-   * @returns whether a latch was cleared; hardware state, motion admission and previous results are unchanged.
-   */
-  clearFault(request: ClearMotionFaultRequest, signal?: AbortSignal): Promise<JsonObject>
 }
 
 /** Skills the Ego Runtime can predict and run. */

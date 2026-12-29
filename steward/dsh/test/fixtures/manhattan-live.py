@@ -25,8 +25,8 @@ for name, target, expected, failure in cases:
         assert body['token'] == 'fixture-only'
         requests.append(path)
         if path in ('/state', '/stop'):
-            fault = {'error': 'fixture blocked waypoint'} if failure == 'first-leg' and moves else None
-            return {'mode': 'fake', 'motion_enabled': True, 'active': None, 'fault': fault,
+            last = {'state': 'failed', 'error': 'fixture blocked waypoint'} if failure == 'first-leg' and moves else None
+            return {'mode': 'fake', 'motion_enabled': True, 'active': None, 'last_result': last,
                     'map_name': 'fixture-map'}
         if path == '/navigation-state':
             return {'state': 'succeeded', 'pose_valid': failure != 'localization',
@@ -44,7 +44,7 @@ for name, target, expected, failure in cases:
                     'distance_error_m': 0, 'heading_error_deg': 0}
         raise AssertionError(f'unexpected endpoint: {path}')
     server = JsonServer({('POST', path): (lambda q, b, path=path: reply(path, b))
-                         for path in ['/state', '/navigation-state', '/execute', '/stop', '/clear-fault']}).start()
+                         for path in ['/state', '/navigation-state', '/execute', '/stop']}).start()
     motion = SimpleNamespace(http=SimpleNamespace(url=server.url), token='fixture-only',
                              begin=lambda: None, stop=lambda: None)
     chat = RealChat({'id': 'fixture', 'name': 'Fake Manhattan robot'}, motion, home, home/'absent.env')
@@ -71,7 +71,6 @@ for name, target, expected, failure in cases:
         assert all(i > skill_index for i, m in enumerate(calls) if m['tool'] == 'navigate_to_pose')
         assert '/navigation-state' in requests, (name, requests)
         assert moves == expected, (name, moves, expected, transcript)
-        assert '/clear-fault' not in requests
         results.append({'case': name, 'passed': True, 'moves': moves})
         print(json.dumps(results[-1]), file=sys.stderr, flush=True)
     finally:

@@ -80,6 +80,9 @@ def test_console_overlay_loads_only_packaged_skills_without_code_tools(tmp_path)
     chat = RealChat({'id': 'fixture', 'name': 'Fixture'}, motion, tmp_path, tmp_path/'absent.env')
     try:
         patch = {row['id']: row for row in (json.loads(line[2:]) for line in chat.patch(motion).splitlines()) if 'id' in row}
+        provider = patch['llm-pi-ai']['config']['providers']['deepseek']
+        assert provider['streamIdleTimeoutMs'] == 30_000
+        assert provider['retryPolicy'] == {'mode': 'normal', 'maxRetries': 2}
         assert patch['tool-skill']['disabled'] is False
         cfg = patch['skill-filesystem']['config']
         assert cfg['includeDefaultRoots'] is False and cfg['watch'] is False

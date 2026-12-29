@@ -57,7 +57,7 @@ def test_named_pose_uses_validated_snapshot_and_never_accepts_cross_robot_target
                 path.write_text(json.dumps(invalid) if isinstance(invalid, dict) else invalid)
             with pytest.raises(HttpError):
                 motion.execute(TOOL, {'name': '准备', 'follow_gripper': True})
-            assert not calls and not motion.fault
+            assert not calls
         path.write_text(json.dumps(entry))
         motion.execute(TOOL, {'name': ' 准备 '})
         joints = {side: angles[:6] for side, angles in GOAL.items()}
@@ -247,3 +247,20 @@ def test_worker_coordinates_both_arms_and_stops_on_failure(monkeypatch, tmp_path
     else:
         assert result['gripper_arrival_confirmed'] and 'warning' not in result
         assert all(a.current[6] == target[s][6] for s,a in arms.items())
+
+
+@pytest.mark.parametrize('offset', [1001, 3000, -3000, 3001, -3001])
+def test_hold_checks_three_degree_limit_without_moving_gripper(monkeypatch, offset):
+    writes = []
+    arm = SimpleNamespace(JointCtrl=lambda *angles: writes.append(list(angles)))
+    initial = START['left'][:6]
+    shifted = [initial[0] + offset, *initial[1:]]
+    readings = iter([initial, initial, initial, initial, initial, shifted])
+    monkeypatch.setattr(arm_position, 'feedback_stream', lambda *args, **kwargs: nullcontext())
+    monkeypatch.setattr(restore, 'measured', lambda *args: {'left': next(readings)})
+    if abs(offset) <= 3000:
+        assert restore.hold_position([('left', arm)], {}, {'left'}) == {'left': initial}
+    else:
+        with pytest.raises(RuntimeError, match='关节保持反馈偏差超过 3°'):
+            restore.hold_position([('left', arm)], {}, {'left'})
+    assert writes == [initial]

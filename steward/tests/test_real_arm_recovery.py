@@ -150,7 +150,7 @@ def test_activation_is_exclusive_and_gates_sdk_recovery(monkeypatch, tmp_path, c
         server.stop()
 
 
-def test_console_single_use_recovery_preserves_unrelated_faults_and_rejects_busy_turns():
+def test_console_single_use_recovery_rejects_busy_turns_and_reports_current_failure():
     cfg = config()
     started, release = threading.Event(), threading.Event()
     calls = []
@@ -170,13 +170,11 @@ def test_console_single_use_recovery_preserves_unrelated_faults_and_rejects_busy
     http = make_server(c, 0, '127.0.0.1').start()
     def request():
         state = call('GET', http.url+'/api/state')
-        return dict(generation=state['generation'], nonce=state['enable_nonce'], fault_id=m.fault_id)
+        return dict(generation=state['generation'], nonce=state['enable_nonce'])
     def send(body): return call('POST', http.url+'/api/arms/enable', body)
     try:
         with pytest.raises(HttpError):
             validate_arguments('enable_arms', {})
-        with m.lock:
-            m._latch_fault({'error': 'estop'}, 'arms_zero')
         first = request()
         for body in ({}, dict(first, generation=7), dict(first, nonce='expired'), dict(first, fault_id='old')):
             with pytest.raises(HttpError): send(body)
@@ -197,14 +195,11 @@ def test_console_single_use_recovery_preserves_unrelated_faults_and_rejects_busy
         with pytest.raises(HttpError): c.chat('归零')
         release.set()
         thread.join(5)
-        assert out[0]['cleared_fault_id'] == first['fault_id'] and not m.fault
-        assert m.last_fault_clear['previous_fault']['error'] == 'estop'
+        assert out[0]['state'] == 'succeeded' and m.last_result == out[0]
         with pytest.raises(HttpError): send(first)
-        with m.lock:
-            m._latch_fault({'error': 'unrelated'}, 'lift_move')
-        before = m.fault_id
-        assert send(request())['fault_remaining'] and m.fault_id == before
-        assert send(request())['state'] == 'failed' and m.fault_id == before
+        assert send(request())['state'] == 'succeeded'
+        assert send(request())['state'] == 'failed'
+        assert m.last_result['state'] == 'failed'
         assert calls == [('enable_arms', {})]*3
     finally:
         release.set()

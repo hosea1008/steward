@@ -10,6 +10,7 @@ from steward.ego.real import composite
 from steward.ego.real.console.config import DEFAULT_CONFIG_DIR, load_configs
 from steward.ego.real.console.skills import SkillCatalog
 from steward.ego.real.console.composite_plans import parse
+from steward.ego.real.drivers import materials
 from steward.ego.real.drivers.navigation import NavigationError
 from steward.ego.real.motion import Motion
 from steward.net import HttpError
@@ -27,11 +28,20 @@ def wait_cancel(cancelled):
 
 
 @pytest.fixture
-def rig():
+def rig(monkeypatch):
     cfg = load_configs(DEFAULT_CONFIG_DIR)['agilex-cobot-magic']
     r = SimpleNamespace(drivers=[], closed=[], mode='ok', events=[], goals=[], stops=[], map=cfg['navigation']['map'],
                         overlap=threading.Barrier(2, timeout=3), moving=threading.Event(),
                         lifted=threading.Event(), gone=threading.Event())
+    r.bins = [dict(location_code='near', map_name=r.map, x=0, y=2, yaw=0, height=600)]
+
+    def locations(config, path, cancelled):
+        assert path == '/locations'
+        if r.mode == 'offline':
+            raise ValueError('warehouse offline')
+        return r.bins
+
+    monkeypatch.setattr(materials, '_read', locations)
 
     class Nav:
         def __init__(self, config, cancelled):
@@ -86,7 +96,7 @@ def rig():
 
         def move(self, args):
             r.events.append('back')
-            assert args == dict(direction='backward', speed=.2, duration_s=2.5)
+            assert args == dict(direction='backward', speed=.2, duration_s=1.5)
             if r.mode == 'back_error':
                 raise TimeoutError('joystick')
             return dict(state='succeeded', command_stream_complete=True,
@@ -145,13 +155,49 @@ def test_post_retreat_origin_and_one_lift_for_whole_route(rig, x, y, corner):
     assert 'release_verified' not in result
 
 
+@pytest.mark.parametrize('x,y,retreat', [(.6, 2.8, True), (1, 2, True), (1.0001, 2, False), (.8, 2.8, False)])
+def test_departure_uses_nearest_bin_on_current_map_not_destination(rig, x, y, retreat):
+    base = rig.bins[0]
+    rig.bins = [dict(base, location_code='target', x=GOAL['x'], y=GOAL['y']),
+                dict(base, map_name='other'), dict(base, x=x, y=y, quantity=0)]
+    result = rig.motion.execute(composite.TOOL, GOAL)
+    assert result['state'] == 'succeeded', result
+    departure = result['steps'][0]['result']['departure']
+    assert departure['nearest_location'] == 'near'
+    assert departure['retreat_required'] is retreat
+    assert departure['radius_m'] == 1
+    assert rig.events.count('back') == int(retreat)
+    assert rig.events.count('read') == 1 + int(retreat)
+    assert rig.goals[0]['y'] == (1.5 if retreat else 2)
+    assert rig.events.count('lift') == 1
+
+
+def test_no_local_bins_skips_retreat_and_keeps_lateral_route(rig):
+    rig.bins[0]['map_name'] = 'other'
+    result = rig.motion.execute(composite.TOOL, dict(GOAL, heading_deg=90))
+    assert result['state'] == 'succeeded', result
+    assert result['steps'][0]['result']['departure']['nearest_location'] is None
+    assert [step['tool'] for step in result['steps']] == [
+        'get_navigation_state', 'lift_move', 'lateral_shift', 'navigate_to_pose']
+    assert rig.goals[0]['y'] == 2
+
+
+@pytest.mark.parametrize('mode', ['offline', 'bad_coordinate'])
+def test_unknown_warehouse_prevents_departure_before_motion(rig, mode):
+    rig.mode = mode
+    rig.bins[0]['x'] = None
+    with pytest.raises(HttpError, match='无法判断离站距离'):
+        rig.motion.execute(composite.TOOL, GOAL)
+    assert not rig.events
+
+
 @pytest.mark.parametrize('change', [dict(height_mm=149), dict(height_mm=751), dict(height_mm=200.5),
     dict(x=float('nan')), dict(y=False), dict(heading_deg=181), dict(speed=.3), dict(name='place_small_in_bin')])
 def test_invalid_target_never_starts_retreat(rig, change):
     for args in [{**GOAL, **change}, dict(name='move_to_target'), dict(name='move_to_target', x=1)]:
         with pytest.raises(HttpError):
             rig.motion.execute(composite.TOOL, args)
-    assert not rig.events and not rig.motion.fault
+    assert not rig.events
 
 
 @pytest.mark.parametrize('mode,goals', [('map', 0), ('busy', 0), ('busy_after', 0), ('back_error', 0),
@@ -159,7 +205,7 @@ def test_invalid_target_never_starts_retreat(rig, change):
 def test_failure_prevents_remaining_steps_and_interrupts_peer(rig, mode, goals):
     rig.mode = mode
     result = rig.motion.execute(composite.TOOL, GOAL)
-    assert result['state'] == 'failed' and rig.motion.fault == result
+    assert result['state'] == 'failed' and rig.motion.last_result == result
     assert len(rig.goals) == goals
     if not goals:
         assert 'lift' not in rig.events
@@ -186,6 +232,8 @@ def test_stop_cancels_navigation_and_lift_before_releasing_ownership(rig, mode):
 
 
 @pytest.mark.parametrize('old,new', [('direction: backward', 'direction: forward'), ('speed: max', 'speed: 1'),
+    ('if_within_location_m: 1', 'if_within_location_m: 0'), ('if_within_location_m: 1', 'if_within_location_m: true'),
+    ('if_within_location_m: 1', 'if_within_location_m: .nan'), ('if_within_location_m: 1', 'other: 1'),
     ('x: $x', 'x: $y'), ('height_mm: $height_mm', 'height_mm: 0'), ('manhattan_navigation:', 'navigate_to_pose:')])
 def test_malformed_route_rejected_on_edit(old, new):
     text = SkillCatalog().detail('composite-skills')['text']
@@ -214,7 +262,7 @@ def test_lateral_corner_only_with_matching_heading(rig, heading, shift):
 def test_shift_failure_blocks_next_leg(rig, mode):
     rig.mode = mode
     result = rig.motion.execute(composite.TOOL, dict(GOAL, heading_deg=90))
-    assert rig.motion.fault == result and result['state'] == 'failed'
+    assert rig.motion.last_result == result and result['state'] == 'failed'
     assert len(rig.goals) == 1 and result['steps'][-1]['tool'] == 'lateral_shift'
     assert rig.closed.count(rig.drivers[0]) == 1
 

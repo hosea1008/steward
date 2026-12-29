@@ -14,9 +14,10 @@ _SHIFT_CORNER_TOLERANCE_M = .10
 
 @dataclass(frozen=True)
 class Travel:
-    """A backward jog followed by a single lift spanning all Manhattan legs."""
+    """A proximity-dependent retreat and one lift spanning all Manhattan legs."""
 
     retreat: dict
+    radius_m: float
     lift: dict
     route: dict
 
@@ -28,7 +29,7 @@ def validate(args):
     return dict(args)
 
 
-def prepare(plans, args, load_pose, map_name, validate_arguments):
+def prepare(plans, args, load_pose, map_name, validate_arguments, read_locations):
     """Resolve all inputs before any motion, including the initial retreat."""
     name = args['name']
     if name not in plans:
@@ -42,7 +43,11 @@ def prepare(plans, args, load_pose, map_name, validate_arguments):
             raise HttpError(400, '移动组合的升降柱高度不得低于 150 mm')
         goal = validate_arguments('navigate_to_pose', {
             **plan.route, 'map_name': map_name, 'x': args['x'], 'y': args['y'], 'heading_deg': args['heading_deg']})
-        return Travel(plan.retreat, lift, goal), {}
+        catalog = read_locations()
+        if catalog['state'] != 'succeeded':
+            raise HttpError(503, '无法判断离站距离，未移动。' + catalog['error'])
+        locations = [row for row in catalog['locations'] if row['map_name'] == map_name]
+        return Travel(plan.retreat, plan.radius_m, lift, goal), locations
     if set(args) != {'name'}:
         raise HttpError(400, '此组合只接受 name，不能覆盖步骤参数')
     targets = {}
@@ -81,6 +86,15 @@ def _check_start(sample, map_name):
     if sample.get('scheduler_status') not in (0, 2, 3) or status.get('status') not in (0, 2, 3):
         return '导航或调度未空闲，禁止继续移动'
     return None
+
+
+def _departure(pose, locations, radius_m):
+    """Compare the live start with every bin on this map, including empty ones."""
+    nearest = min(((math.hypot(row['x'] - pose['x'], row['y'] - pose['y']), row['location_code'])
+                   for row in locations), default=None)
+    return dict(nearest_location=nearest[1] if nearest else None,
+                distance_m=nearest[0] if nearest else None, radius_m=radius_m,
+                retreat_required=nearest is not None and nearest[0] <= radius_m)
 
 
 def _waypoints(pose, goal, allow_shift=False):
@@ -172,10 +186,15 @@ def run(name, plan, drive, cancelled, operator_stop, *, route_factory, ranger=Fa
 
     if isinstance(stages, Travel):
         start = read_start(stages.route)
-        stages = (
-            (('move_for_duration', stages.retreat),),
-            (('lift_move', stages.lift), ('manhattan_navigation', stages.route)),
-        )
+        pose = start
+        if not halted():
+            departure = _departure(start, targets, stages.radius_m)
+            results[-1]['result']['departure'] = departure
+            if departure['retreat_required']:
+                results.append(execute(('move_for_duration', stages.retreat)))
+                if not halted():
+                    pose = read_start(stages.route)
+        stages = ((('lift_move', stages.lift), ('manhattan_navigation', stages.route)),)
     for stage in stages:
         if halted():
             interrupt.failed.set()
@@ -185,10 +204,6 @@ def run(name, plan, drive, cancelled, operator_stop, *, route_factory, ranger=Fa
             continue
         lift, other = stage
         if other[0] == 'manhattan_navigation':
-            pose = read_start(other[1])
-            if halted():
-                interrupt.failed.set()
-                break
             allow_shift = (ranger and name == 'move_to_target'
                            and angle_error(start['heading_deg'], other[1]['heading_deg']) <= 5)
             sequence = list(_waypoints(pose, other[1], allow_shift))

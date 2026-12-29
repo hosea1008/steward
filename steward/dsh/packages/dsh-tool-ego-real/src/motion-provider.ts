@@ -76,7 +76,6 @@ class MotionClient extends EgoRuntimeClient {
       navigateToPose: (request, signal) => this.request('/execute', { tool: 'navigate_to_pose', arguments: request }, signal),
       readLiftState: signal => this.request('/lift-state', { arguments: {} }, signal),
       moveLift: (request, signal) => this.request('/execute', { tool: 'lift_move', arguments: request }, signal),
-      clearFault: (request, signal) => this.request('/clear-fault', { arguments: request }, signal),
     }
   }
 
@@ -95,7 +94,7 @@ class MotionClient extends EgoRuntimeClient {
 
   /** Cancel this console turn's motion and wait for feedback.
    * @param signal - caller cancellation; interruption does not establish physical rest.
-   * @returns stop acknowledgements and any retained fault.
+   * @returns stop acknowledgements and the last action result.
    */
   stop(signal?: AbortSignal): Promise<JsonObject> {
     return this.request('/stop', {}, signal)

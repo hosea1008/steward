@@ -83,14 +83,14 @@ def test_preheat_and_exit_reject_both_wam_calls_before_reserving_motion(profile,
         args = dict(prompt='fixture', max_chunks=1)
         with pytest.raises(HttpError, match='预热'):
             motion.monitor('wam_start', args)
-        assert motion.done.is_set() and not motion.task.operation and not motion.fault
+        assert motion.done.is_set() and not motion.task.operation
         (tmp_path/'warm').touch()
         wait_for(lambda: (server.refresh() or server.status()[0]) == 'online')
         server.process.terminate()
         server.process.wait(timeout=3)
         with pytest.raises(HttpError, match='已退出'):
             motion.execute('wam_operate', args)
-        assert motion.done.is_set() and not motion.fault
+        assert motion.done.is_set()
     finally:
         motion.close()
         if server.process and server.process.poll() is None:

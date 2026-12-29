@@ -432,7 +432,7 @@ def test_asynchronous_motion_exclusive_and_normal_finish_distinct_from_cancellat
         assert result['operation']['finish_reason'] == 'web_finish'
         assert result['operation']['completed_chunks'] == 2
         assert result['operation']['task_success'] == 'unknown'
-        assert m.state()['fault'] is None and m.state()['active'] is None
+        assert m.state()['last_result']['state'] == 'succeeded' and m.state()['active'] is None
         assert invoke('wam_finish', op)['state'] == 'succeeded'
         retry = {'operation_id': invoke('wam_start', WAM)['operation_id']}
         assert retry != op
@@ -464,9 +464,11 @@ def test_disabled_motion_and_worker_failure_are_visible():
         state = m.monitor('monitor_wait', {'operation_id': op['operation_id']})
         assert state['events'][0]['level'] == 'CRITICAL'
         assert state['operation']['state'] == 'failed'
-        assert m.state()['fault']['error'] == 'fixture failure'
-        with pytest.raises(HttpError):
-            m.monitor('wam_start', WAM)
+        assert m.state()['last_result']['error'] == 'fixture failure'
+        retry = m.monitor('wam_start', WAM)
+        assert retry['operation_id'] != op['operation_id']
+        outcome = m.monitor('monitor_wait', {'operation_id': retry['operation_id']})
+        assert outcome['operation']['state'] == 'failed'
     finally:
         m.close()
 
@@ -496,7 +498,7 @@ def test_stop_cancels_wam_and_unblocks_waiter():
         result = m.stop()
         thread.join(2)
         assert errors == [409]
-        assert result['monitoring'] is None and result['active'] is None and result['fault']
+        assert result['monitoring'] is None and result['active'] is None and result['last_result']
     finally:
         m.close()
 

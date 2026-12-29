@@ -14,6 +14,7 @@ DEFAULT_SPEED_PERCENT = 80
 MAX_SPEED_PERCENT = 100
 PERIOD = .02
 TRACKING_LIMIT_MDEG = 15_000
+HOLD_TOLERANCE_MDEG = 3_000
 # Piper V2 JointCtrl limits, in J1–J6 order and thousandths of a degree.
 JOINT_LIMITS = ((-150000, 150000), (0, 180000), (-170000, 0),
                 (-100000, 100000), (-70000, 70000), (-120000, 120000))
@@ -190,9 +191,9 @@ def hold_position(arms, devices, commanded):
         for _ in range(5):
             time.sleep(PERIOD)
             sample = measured(arms, stream, lambda: False, False)
-            if any(max(abs(a-b) for a, b in zip(sample[side], goal)) > 1000
+            if any(max(abs(a-b) for a, b in zip(sample[side], goal)) > HOLD_TOLERANCE_MDEG
                    for side, goal in targets.items()):
-                raise RuntimeError('关节保持反馈偏差超过 1°')
+                raise RuntimeError(f'关节保持反馈偏差超过 {HOLD_TOLERANCE_MDEG / 1000:g}°')
         return targets
 
 

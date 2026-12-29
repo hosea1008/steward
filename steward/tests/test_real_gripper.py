@@ -107,8 +107,7 @@ def test_gripper_uses_motion_admission_and_retains_send_failure():
         assert not calls
         m.enabled = True
         result = call('POST', m.http.url+'/execute', dict(token=m.token, tool=TOOL, arguments=args))
-        assert result['state'] == 'failed' and m.fault == result
-        with pytest.raises(HttpError): m.execute(TOOL, args)
-        assert calls == [(TOOL, args)]
+        assert result['state'] == 'failed' and m.last_result == result
+        assert m.done.is_set() and calls == [(TOOL, args)]
     finally:
         m.close()

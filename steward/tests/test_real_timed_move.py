@@ -89,7 +89,7 @@ def runtime():
     return Motion(load_configs(DEFAULT_CONFIG_DIR)['agilex-cobot-magic'],lambda *a:None)
 
 
-def test_cancel_sends_zero_and_latches_fault(fake):
+def test_cancel_sends_zero_and_retains_result(fake):
     clock,socket=fake
     m=runtime();m.begin()
     try:
@@ -98,8 +98,7 @@ def test_cancel_sends_zero_and_latches_fault(fake):
         assert result['stop']['write_acknowledged']
         assert socket.messages[-1][1]['msg']['linear']['x']==0
         assert clock.now<.3 and socket.closed
-        assert m.state()['fault_id']
-        with pytest.raises(HttpError): m.execute('lift_move',dict(action='home',timeout_s=1))
+        assert m.last_result == result and m.done.is_set()
     finally:m.close()
 
 
@@ -121,7 +120,7 @@ def test_failed_stop_is_not_reported_as_success(fake):
         result=m.execute('move_for_duration',args())
         assert result['state']=='failed' and not result['stop']['physical_stop_confirmed']
         assert 'stop write failed' in result['stop']['error']
-        assert m.state()['fault'] and socket.closed
+        assert m.state()['last_result'] and socket.closed
     finally:m.close()
 
 
@@ -214,7 +213,7 @@ def test_drop_interrupt_survives_virtual_joystick_error_wrapping(fake):
             return False
 
         result = m.execute('move_for_duration', args(direction='backward', duration_s=2.5), peer_gone)
-        assert result['state'] == 'paused' and not m.fault_id
+        assert result['state'] == 'paused'
         assert result['stop']['write_acknowledged'] and not result['stop']['physical_stop_confirmed']
         assert socket.messages[-1][1]['msg']['linear']['x'] == 0 and socket.closed
     finally:

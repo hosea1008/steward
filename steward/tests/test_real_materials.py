@@ -30,12 +30,11 @@ def warehouse():
         server.stop()
 
 
-def test_lookup_in_disabled_turn_preserves_existing_fault_and_motion_result(warehouse):
+def test_lookup_in_disabled_turn_preserves_last_motion_result(warehouse):
     config, data = warehouse
     motion = Motion(config, lambda *args: None, enabled=False)
     try:
         motion.begin()
-        motion._latch_fault({'error': 'prior'})
         motion.last_result = {'state': 'failed'}
         before = motion.state()
         assert 'query_materials' in before['tools']
@@ -120,7 +119,6 @@ def test_location_queries_include_empty_bins_without_reading_materials(warehouse
     motion = Motion(config, lambda *args: None, enabled=False)
     try:
         motion.begin()
-        motion._latch_fault({'error': 'existing fault'})
         before = motion.state()
         assert 'query_locations' in before['tools']
 

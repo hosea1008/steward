@@ -190,7 +190,7 @@ def test_third_camera_records_only_opted_in_turn_and_recovers_after_disconnect(c
     with av.open(str(turn.path.parent/third['file'])) as clip:
         frames = list(clip.decode(video=0))
         assert len(frames) == 2 and frames[1].to_image().getpixel((0, 0))[2] > 240
-    assert not agent.motion.fault
+    assert agent.motion.done.is_set()
 
 
 def test_recording_folders_sort_by_time_and_keep_collision_suffix_after_title(tmp_path):
@@ -493,7 +493,7 @@ def test_blocking_wam_captures_only_healthy_snapshot_streams(console, tmp_path, 
     assert cameras['head']['frames'] >= 1 and cameras['right_wrist']['frames'] >= 1
     assert cameras['left_wrist']['error'] and 'source_file' not in cameras['left_wrist']
     assert len(list(folder.glob('*.mp4'))) == 2
-    assert not agent.motion.fault
+    assert agent.motion.done.is_set()
 
 
 def test_markdown_vision_usage_groups_terminal_wait_and_excludes_nested_images():

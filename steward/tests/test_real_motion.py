@@ -107,7 +107,6 @@ def test_lift_state_reads_only_and_releases_serial_even_on_failure(fail):
 
     m = Motion(config(), lambda *a: None, enabled=False, lift_factory=Lift)
     try:
-        m._latch_fault({'error': 'existing fault'})
         m.last_result = {'state': 'failed', 'error': 'previous action'}
         before = m.state()
         assert 'get_lift_state' in before['tools']
@@ -212,7 +211,7 @@ def test_lift_height_and_explicit_home_are_distinct():
         m.close()
 
 
-def test_peer_disconnect_stops_active_motion_and_latches_uncertainty():
+def test_peer_disconnect_stops_active_motion_and_reports_uncertainty():
     entered, gone = threading.Event(), threading.Event()
     calls = []
     class Nav:
@@ -240,9 +239,8 @@ def test_peer_disconnect_stops_active_motion_and_latches_uncertainty():
         worker.join(5)
         assert not worker.is_alive()
         assert calls == ['stop', 'close']
-        assert m.state()['fault']['stop']['physical_stop_confirmed'] is False
-        with pytest.raises(HttpError):
-            m.execute('navigate_to_pose', NAV)
+        assert m.state()['last_result']['stop']['physical_stop_confirmed'] is False
+        assert m.done.is_set()
     finally:
         gone.set()
         worker.join(5)
@@ -348,7 +346,7 @@ def test_navigation_observation_timeout_preserves_partial_feedback():
 
 
 @pytest.mark.parametrize('fail', [False, True])
-def test_read_only_navigation_works_with_fault_and_actuation_disabled(fail):
+def test_read_only_navigation_works_with_failed_result_and_actuation_disabled(fail):
     calls = []
     class Nav:
         def __init__(self, cfg, cancelled):
@@ -364,7 +362,6 @@ def test_read_only_navigation_works_with_fault_and_actuation_disabled(fail):
             pytest.fail('reading must not send stop')
     m = Motion(config(), lambda *args: None, enabled=False, navigation_factory=Nav)
     try:
-        m._latch_fault({'error': 'existing motion fault'})
         m.last_result = {'state': 'failed', 'error': 'preserve me'}
         before = m.state()
         result = call('POST', m.http.url+'/navigation-state', {'token': m.token, 'arguments': {'timeout_s': 1}})
@@ -415,7 +412,7 @@ def test_navigation_observation_closes_on_disconnect_without_stop_or_fault(peer_
             m.close()
         worker.join(3)
         assert not worker.is_alive()
-        assert closed.is_set() and not m.readers and m.fault is None
+        assert closed.is_set() and not m.readers
     finally:
         gone.set()
         worker.join(3)
@@ -666,119 +663,37 @@ def test_failed_lift_keeps_position_feedback_separate_from_stop_outcome(stop_con
         assert result['physical_result'] == 'unknown'
         assert result['feedback'] == result['stop']['feedback'] == measured
         assert result['stop']['physical_stop_confirmed'] is stop_confirmed
-        assert motion.state()['fault'] == result
+        assert motion.state()['last_result'] == result
     finally:
         motion.close()
 
 
-def fault_clear_request(motion, **changes):
-    return {'fault_id': motion.state()['fault_id'], 'operator_confirmed_stopped': True,
-            'reason': '现场检查，操作员确认设备已停稳', **changes}
-
-
-@pytest.mark.parametrize('changes', [
-    {'fault_id': ''}, {'fault_id': 1}, {'operator_confirmed_stopped': False},
-    {'operator_confirmed_stopped': 'true'}, {'operator_confirmed_stopped': 1},
-    {'reason': ''}, {'reason': ' '}, {'reason': 'x' * 1001}, {'extra': True},
-])
-def test_clear_fault_rejects_invalid_acknowledgement(changes):
-    motion = Motion(config(), lambda *args: None)
-    try:
-        with motion.lock:
-            motion._latch_fault({'state': 'failed', 'error': 'fixture'})
-        before = motion.state()
-        with pytest.raises(HttpError) as error:
-            motion.clear_fault(fault_clear_request(motion, **changes))
-        assert error.value.status == 400
-        assert motion.state() == before
-    finally:
-        motion.close()
-
-
-def test_clear_fault_is_authenticated_no_hardware_and_retains_failure_evidence():
-    def forbidden(*args, **kwargs):
-        raise AssertionError('clearing a software latch must not open a device')
-    events = []
-    motion = Motion(config(), lambda *args: events.append(args), enabled=False,
-                    navigation_factory=forbidden, lift_factory=forbidden)
-    try:
-        failed = {'state': 'failed', 'error': 'fixture', 'physical_result': 'unknown'}
-        with motion.lock:
-            motion.last_result = failed
-            motion._latch_fault(failed)
-        args = fault_clear_request(motion)
-        with pytest.raises(HttpError) as error:
-            call('POST', motion.http.url+'/clear-fault', {'token': 'wrong', 'arguments': args})
-        assert error.value.status == 403
-        assert motion.state()['fault'] == failed
-        motion.begin()
-        motion.stop()
-        result = call('POST', motion.http.url+'/clear-fault', {'token': motion.token, 'arguments': args})
-        assert result['cleared'] is True
-        assert result['motion_admitted'] is False
-        assert result['record']['previous_fault'] == failed
-        assert result['record']['confirmation_source'] == 'operator'
-        state = motion.state()
-        assert state['fault'] is state['fault_id'] is None
-        assert state['last_result'] == failed
-        assert state['last_fault_clear'] == result['record']
-        assert motion.cancel.is_set() and not motion.accepting and not state['motion_enabled']
-        assert len(events) == 1
-        assert motion.clear_fault(args)['cleared'] is False
-        assert motion.state()['last_fault_clear'] == result['record']
-    finally:
-        motion.close()
-
-
-def test_clear_fault_rejects_stale_identity_busy_and_closed_runtime():
-    motion = Motion(config(), lambda *args: None)
-    try:
-        with motion.lock:
-            motion._latch_fault({'state': 'failed', 'error': 'old'})
-            old = fault_clear_request(motion)
-            motion._latch_fault({'state': 'failed', 'error': 'new'})
-        with pytest.raises(HttpError, match='编号已变化'):
-            motion.clear_fault(old)
-        current = fault_clear_request(motion)
-        motion.done.clear()
-        with pytest.raises(HttpError, match='尚未结束'):
-            motion.clear_fault(current)
-        motion.done.set()
-        motion.active = {'tool': 'fixture'}
-        with pytest.raises(HttpError, match='尚未结束'):
-            motion.clear_fault(current)
-        motion.active = None
-        motion.closed = True
-        with pytest.raises(HttpError, match='正在关闭'):
-            motion.clear_fault(current)
-        assert motion.state()['fault']['error'] == 'new'
-    finally:
-        motion.active = None
-        motion.done.set()
-        motion.close()
-
-
-def test_clear_fault_allows_a_new_explicit_action_but_never_replays_one():
+def test_new_action_after_failed_lift_needs_no_clear_and_never_replays():
     calls = []
     class Lift:
         def __init__(self, *args, **kwargs):
             calls.append('open')
         def set_height(self, height, timeout, speed_rpm):
             calls.append(height)
+            if height == 210:
+                raise LiftError('fixture')
             return lift_sample(height)
+        def stop(self):
+            return lift_sample(210)
         def close(self):
             calls.append('close')
     motion = Motion(config(), lambda *args: None, lift_factory=Lift)
     try:
-        with motion.lock:
-            motion._latch_fault({'state': 'failed', 'error': 'fixture'})
         motion.begin()
         args = dict(action='height', height_mm=220, timeout_s=5)
-        with pytest.raises(HttpError):
-            motion.execute('lift_move', args)
-        assert motion.clear_fault(fault_clear_request(motion))['motion_admitted'] is True
-        assert calls == []
+        first = motion.execute('lift_move', dict(args, height_mm=210))
+        assert first['state'] == 'failed' and motion.state()['last_result'] == first
+        assert 'fault_id' not in motion.state() and 'clear_motion_fault' not in motion.state()['tools']
+        assert calls == ['open', 210, 'close']
+        motion.stop()
+        motion.begin()
+        assert motion.state()['last_result'] == first
         assert motion.execute('lift_move', args)['state'] == 'succeeded'
-        assert calls == ['open', 220, 'close']
+        assert calls == ['open', 210, 'close', 'open', 220, 'close']
     finally:
         motion.close()

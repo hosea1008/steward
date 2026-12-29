@@ -33,7 +33,7 @@ steps:
 
 ### 快速移动到指定位置
 
-[移动到目标位置](skills/composite-skills/SKILL.md#移动到目标位置) 是带目标参数的组合。第一步只能用 `move_for_duration` 后退一次，第二步必须用 `parallel` 同时声明 `manhattan_navigation` 和 `lift_move`。四个参数分别使用 `$x`、`$y`、`$heading_deg`、`$height_mm` 占位。运行时只接受这四个目标字段，地图取当前配置，`speed: max` 取坐标导航的平移与旋转上限。每段超时和两项容差由声明指定。升降仅发起一次。
+[移动到目标位置](skills/composite-skills/SKILL.md#移动到目标位置) 是带目标参数的组合。第一步用 `if_within_location_m` 指定正数距离阈值（米），仅当出发点到同地图最近库位的平面距离不超过阈值时调用一次 `move_for_duration` 后退。第二步必须用 `parallel` 同时声明 `manhattan_navigation` 和 `lift_move`。四个参数分别使用 `$x`、`$y`、`$heading_deg`、`$height_mm` 占位。运行时只接受这四个目标字段，地图取当前配置，`speed: max` 取坐标导航的平移与旋转上限。每段超时和两项容差由声明指定。升降仅发起一次。
 
 `manhattan_navigation` 是组合内的路径声明，由运行时按 [manhattan-navigation](skills/manhattan-navigation/SKILL.md) 的规则调用底盘驱动。修改途经点规则时同步更新 `composite.py`、这两份技能和 `tests/test_real_composite_navigation.py`。
 

@@ -40,10 +40,10 @@ def test_record_persists_one_snapshot_and_rejects_same_name_after_restart(tmp_pa
         m = Motion(config(), lambda *a: None, enabled=False, positions_root=tmp_path)
         try:
             m.begin()
-            fault = m.fault = {'error': 'retained'}
+            previous = m.last_result = {'error': 'retained'}
             assert 'record_arms_position' in m.state()['tools']
             result = call('POST', m.http.url+'/record-arms-position', {'token': m.token, 'arguments': args})
-            assert m.last_result is None and m.fault is fault
+            assert m.last_result is previous
             return result
         finally:
             m.close()
@@ -118,7 +118,7 @@ def test_recording_excludes_motion_and_stop_cancels_only_the_reader(tmp_path, mo
         m.stop()
         worker.join(3)
         assert results == [{'state': 'failed', 'error': '已取消'}]
-        assert not m.readers and not m.recording and m.fault is None
+        assert not m.readers and not m.recording
         assert not list(tmp_path.iterdir())
     finally:
         m.close()
@@ -163,7 +163,6 @@ def test_list_saved_positions_reads_only_current_robot_metadata_and_recorded_axe
     m = Motion(config(), lambda *a: None, enabled=False, positions_root=tmp_path)
     try:
         m.begin()
-        m._latch_fault({'error': 'retained'}, 'arms_zero')
         m.last_result = {'state': 'failed'}
         state = m.state()
         assert 'list_arms_positions' in state['tools']
@@ -211,6 +210,6 @@ def test_list_reports_malformed_and_mismatched_records_without_exposing_other_ro
         assert result['count'] == 1 and result['skipped'] == 3 and result['warning']
         assert result['positions'][0]['name'] == META['name']
         assert '其他' not in str(result)
-        assert m.fault is None and m.last_result is None
+        assert m.last_result is None
     finally:
         m.close()

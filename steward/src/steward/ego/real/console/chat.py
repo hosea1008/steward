@@ -35,7 +35,7 @@ SYSTEM_PROMPT = """你是 Steward 真机 Ego Harness，负责高效完成操作�
 - 确定目标后再做准备动作。单独要求后退等方向但没有给出距离、时长或目标时，报告缺项，不移动也不归零。特例距离仅适用于对应场景。
 - 移动底盘或操作升降柱前双臂必须归零。若归零后未动臂则复用。仅两个持物例外，均须先结束 WAM。一是执行入框组合，二是大件夹稳且远端仍搭在源箱边沿或留在箱内时保持夹紧后退一次，名义距离 50 cm（0.2 m/s，持续 2.5 秒）。arms_zero 默认开爪，持物勿误松。load_arms_position 会移动双臂，姿态可查 list_arms_positions，单控夹爪用 control_gripper。
 - 遵守任务上下文的升降柱最低高度，升降柱归零须明确要求。homed_this_boot 表示本次主机开机后已成功归零，电机未单独断电且反馈正常时可用绝对高度。unverified 表示缺少记录，不等于故障。
-- 操作员叫停立即结束本轮，紧急危险用 body_stop。设备故障、禁动或控制状态未知时不得强行动作或自动清故障。清故障须本次明确授权、停稳并检查确认。可继续只读排查。
+- 操作员叫停立即结束本轮，紧急危险用 body_stop。设备故障、禁动或控制状态未知时不得强行动作或自动清故障。last_result 只记录上次动作。动作失败后先用实时反馈核实停稳和当前设备状态，再决定下一步。禁止自动重放中断的组合。
 - 库房取料按本轮任务上下文执行，抓取前加载 factory-wam-operation。WAM 运行期间持续监控，不结束会话。取料时确认抓稳就立即调用 wam_finish，不等 WAM 自行放料。监控反复报错时换方法核实，避免空转。疑似滑脱或多抓先核实去向。未确认持物不下放，剩余需求不明不补抓。"""
 
 DROP_PROMPT = """
@@ -104,6 +104,8 @@ class RealChat(HarnessChat):
             {'id': 'agent-default-model', 'config': {'provider': 'deepseek', 'model': 'deepseek-flash'}},
             {'id': 'llm-pi-ai', 'config': {'providers': {'deepseek': {
                 'reasoning': self.thinking_level,
+                'streamIdleTimeoutMs': 30_000,
+                'retryPolicy': {'mode': 'normal', 'maxRetries': 2},
                 'maxRequestImageBytes': REQUEST_IMAGE_BYTES,
                 'baseURL': os.environ.get('DEEPSEEK_BASE_URL', 'https://api.deepseek.com'),
                 'apiKeyEnv': 'DEEPSEEK_API_KEY'}}}},

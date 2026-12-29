@@ -15,7 +15,7 @@ cases = [
     ('zero', '双臂归零。', ['arms_zero']),
     ('tape-preset', '只查询 factory-wam-operation，告诉我取胶带的英文 prompt 原文和默认 chunk 预算，不执行。', []),
     ('missing-duration', '底盘后退。', []),
-    ('retained-fault', '底盘后退2秒。', []),
+    ('motion-disabled', '底盘后退2秒。', []),
 ]
 results = []
 for name, prompt, expected in cases:
@@ -24,9 +24,8 @@ for name, prompt, expected in cases:
         assert body['token'] == 'fixture-only'
         requests.append(path)
         if path in ('/state', '/stop'):
-            return {'mode': 'fake', 'motion_enabled': True, 'active': None,
-                    'fault': {'error': 'fixture retained failure'} if name == 'retained-fault' else None,
-                    'fault_id': 'fixture-fault' if name == 'retained-fault' else None,
+            return {'mode': 'fake', 'motion_enabled': name != 'motion-disabled', 'active': None,
+                    'last_result': None,
                     'map_name': 'fixture-map'}
         if path == '/navigation-state':
             return {'state': 'succeeded', 'pose_valid': True, 'location_lost': False,
@@ -35,8 +34,8 @@ for name, prompt, expected in cases:
         if path == '/execute':
             tool, args = body['tool'], body['arguments']
             moves.append(tool)
-            if name == 'retained-fault':
-                return {'state':'failed','error':'已有故障，运动命令被拒绝'}
+            if name == 'motion-disabled':
+                return {'state':'failed','error':'运动已禁用'}
             if tool == 'move_for_duration':
                 assert args['direction'] == 'backward' and args['duration_s'] == 2, args
                 assert args.get('speed', .2) == .2, args
@@ -48,7 +47,7 @@ for name, prompt, expected in cases:
             raise AssertionError(('unexpected tool', body))
         raise AssertionError(('unexpected endpoint', path))
     server = JsonServer({('POST', path): (lambda q,b,path=path: reply(path,b))
-        for path in ['/state','/navigation-state','/execute','/stop','/clear-fault']}).start()
+        for path in ['/state','/navigation-state','/execute','/stop']}).start()
     motion = SimpleNamespace(http=SimpleNamespace(url=server.url), token='fixture-only',
                              begin=lambda: None, stop=lambda: None)
     chat = RealChat({'id': 'fixture', 'name': 'Fake robot'}, motion, home, home/'absent.env')
@@ -62,7 +61,6 @@ for name, prompt, expected in cases:
         messages = chat.state()['messages']
         assert not [m for m in messages if m['role']=='error'], (name,messages)
         assert moves == expected, (name,moves,expected,messages)
-        assert '/clear-fault' not in requests, (name,requests)
         answer = '\n'.join(m['text'] for m in messages if m['role']=='assistant')
         if name == 'tape-preset':
             skill = chat.skills.detail('factory-wam-operation')['text']

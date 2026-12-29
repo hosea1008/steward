@@ -114,12 +114,12 @@ def test_script_stop_targets_only_launched_pid_and_waits_for_exit(deployment, tm
             os.kill(int((tmp_path/'bash-pid').read_text()), 0)
         if watch:
             assert result['state'] == 'paused' and result['finish_reason'] == 'object_dropped'
-            assert not motion.fault_id and result['report']['exit_code'] == 130
+            assert motion.done.is_set() and result['report']['exit_code'] == 130
         elif intent == 'finish':
             assert result['state'] == 'succeeded' and result['finish_reason'] == 'script_finish'
-            assert not motion.fault_id and result['report']['exit_code'] == 130
+            assert motion.done.is_set() and result['report']['exit_code'] == 130
         else:
-            assert result['state'] == 'failed' and motion.fault_id
+            assert result['state'] == 'failed' and motion.last_result == result
             if intent == 'operator':
                 assert result['finish_reason'] == 'operator_stop'
             if intent == 'ignore':

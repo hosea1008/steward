@@ -106,7 +106,7 @@ def test_join_before_open_then_zero(robot, size, pose):
     assert [s['tool'] for s in result['steps']] == ['lift_move', 'load_arms_position', 'control_gripper', 'arms_zero']
     assert result['steps'][1]['arguments']['name'] == pose
     assert robot.calls[2:] == ['control_gripper', 'arms_zero']
-    assert robot.motion.done.is_set() and not robot.motion.fault
+    assert robot.motion.done.is_set()
 
 
 def test_unknown_or_modified_plan_and_missing_pose_never_move(robot, monkeypatch):
@@ -116,22 +116,21 @@ def test_unknown_or_modified_plan_and_missing_pose_never_move(robot, monkeypatch
     monkeypatch.undo()
     with pytest.raises(HttpError):
         robot.motion.execute(composite.TOOL, SMALL)
-    assert not robot.calls and not robot.motion.active and not robot.motion.fault
+    assert not robot.calls and not robot.motion.active
 
 
 @pytest.mark.parametrize('mode', ['lift_error', 'arm_error', 'height', 'arrival', 'close', 'open', 'after_open', 'zero'])
-def test_incomplete_step_blocks_dependent_steps_and_latches_fault(robot, mode):
+def test_incomplete_step_blocks_dependent_steps_and_reports_failure(robot, mode):
     robot.mode = mode
     result = robot.motion.execute(composite.TOOL, SMALL, robot.gone.is_set)
-    assert result['state'] == 'failed' and robot.motion.fault == result
+    assert result['state'] == 'failed' and robot.motion.last_result == result
     assert robot.calls[2:] == (['control_gripper', 'arms_zero'] if mode == 'zero'
                                else ['control_gripper'] if mode in ('open', 'after_open') else [])
     if mode == 'lift_error':
         assert robot.held.is_set() and robot.stopped.is_set()
     if mode == 'arm_error':
         assert robot.stopped.is_set()
-    with pytest.raises(HttpError):
-        robot.motion.execute('control_gripper', dict(side='right', action='open'))
+    assert robot.motion.done.is_set()
 
 
 @pytest.mark.parametrize('mode', ['stop', 'disconnect'])
@@ -153,5 +152,5 @@ def test_reservation_and_stop_cover_both_devices(robot, mode):
         else:
             robot.gone.set()
         result = request.result(timeout=4)
-        assert result['state'] == 'failed' and m.fault and m.done.is_set()
+        assert result['state'] == 'failed' and m.last_result == result and m.done.is_set()
         assert robot.stopped.is_set() and len(robot.calls) == 2

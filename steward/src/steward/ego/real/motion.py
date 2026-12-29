@@ -1,8 +1,8 @@
 """Console-owned motion admission and serialized execution for one selected robot.
 
 The loopback API uses a private connection token. A turn must be active; disconnect,
-turn exit, peer disconnect and deadlines cancel pending work. Failed operations
-latch a fault until operator inspection and an explicit software-fault clearance.
+turn exit, peer disconnect and deadlines cancel pending work. A failed operation ends its
+sequence and remains visible as last_result until the next operation completes.
 """
 from __future__ import annotations
 
@@ -106,10 +106,6 @@ class Motion:
         self.active = None
         self.composites = {}
         self.last_result = None
-        self.fault = None
-        self.fault_id = None
-        self.fault_tool = None
-        self.last_fault_clear = None
         self.readers = {}
         self.frames = observation.Frames(config)
         self.poses = None
@@ -123,7 +119,6 @@ class Motion:
             ('POST', '/execute'): CancellableHandler(lambda q, b, gone: self._request(
                 b, lambda: self.execute(b.get('tool'), b.get('arguments'), gone))),
             ('POST', '/stop'): lambda q, b: self._request(b, self.stop),
-            ('POST', '/clear-fault'): lambda q, b: self._request(b, lambda: self.clear_fault(b.get('arguments'))),
             ('POST', '/alarm-light'): CancellableHandler(lambda q, b, gone: self._request(
                 b, lambda: self.set_alarm_light(b.get('arguments'), gone))),
             ('POST', '/query-locations'): CancellableHandler(lambda q, b, gone: self._request(
@@ -155,8 +150,7 @@ class Motion:
         """Read cached execution state and deployment metadata without touching actuators."""
         with self.lock:
             return {'mode': 'real', 'motion_enabled': self.enabled, 'active': self.active,
-                    'fault': self.fault, 'last_result': self.last_result,
-                    'fault_id': self.fault_id, 'last_fault_clear': self.last_fault_clear,
+                    'last_result': self.last_result,
                     'map_name': self.config['navigation']['map'],
                     'limits': {'linear_m_s': LINEAR_SPEED_M_S, 'angular_rad_s': ANGULAR_SPEED_RAD_S,
                                'max_linear_m_s': MAX_LINEAR_SPEED_M_S, 'max_angular_rad_s': MAX_ANGULAR_SPEED_RAD_S,
@@ -170,12 +164,12 @@ class Motion:
                     'monitoring': self.task.status() if self.task else None,
                     'tools': [*(k for k in monitoring.TOOLS if k != 'detect_drops' or self.drop_enabled),
                               *(['set_alarm_light'] if self.alarm_light else []),
-                              composite.TOOL, 'query_materials', 'query_locations', 'navigate_to_pose', 'lift_move', 'get_lift_state', 'clear_motion_fault', 'get_navigation_state', 'wam_operate', 'arms_zero', 'control_gripper', 'record_arms_position', 'list_arms_positions', 'load_arms_position', 'move_for_duration'],
+                              composite.TOOL, 'query_materials', 'query_locations', 'navigate_to_pose', 'lift_move', 'get_lift_state', 'get_navigation_state', 'wam_operate', 'arms_zero', 'control_gripper', 'record_arms_position', 'list_arms_positions', 'load_arms_position', 'move_for_duration'],
                     'lift_origin': self.lift_origin.snapshot(),
                     'lift_home': 'explicit only; use lift_origin for this boot unless the motor separately lost power'}
 
     def set_alarm_light(self, args, peer_gone=lambda: False):
-        """Signal independently of fault locks. Never infer an alarm from a failed motion."""
+        """Signal without commanding motion. Never infer an alarm from a failed motion."""
         if (not isinstance(args, dict) or args.keys() - {'mode', 'reason'}
                 or args.get('mode') not in TOOL_MODES):
             raise HttpError(400, '报警灯模式应为 ' + '、'.join(TOOL_MODES))
@@ -206,11 +200,6 @@ class Motion:
                 del self.readers[cancelled]
                 done.set()
 
-    def _latch_fault(self, fault, tool=None):
-        """Assign a new fault identity under the runtime lock, rejecting stale recovery requests."""
-        self.fault, self.fault_id = fault, secrets.token_urlsafe(12)
-        self.fault_tool = tool
-
     def query_materials(self, args, peer_gone=lambda: False):
         """Query inventory by exact code or name."""
         return self._warehouse_read('物料查询', materials.query, materials.resolve(args), peer_gone)
@@ -220,7 +209,7 @@ class Motion:
         return self._warehouse_read('库位查询', materials.query_locations, materials.resolve_locations(args), peer_gone)
 
     def _warehouse_read(self, label, read, queries, peer_gone):
-        """Own a turn-scoped read without changing motion results or fault state."""
+        """Own a turn-scoped read without changing motion results."""
         cancelled, done = threading.Event(), threading.Event()
         with self.lock:
             if self.closed or not self.accepting or self.cancel.is_set():
@@ -262,7 +251,7 @@ class Motion:
         return result
 
     def record_arms_position(self, args, peer_gone=lambda: False):
-        """Serialize capture against motion without changing a retained fault or motion result."""
+        """Serialize capture against motion without changing the last motion result."""
         metadata = arm_position.resolve(args)
         cancelled, done = threading.Event(), threading.Event()
         with self.lock:
@@ -286,10 +275,10 @@ class Motion:
         return result
 
     def read_navigation_state(self, args, peer_gone=lambda: False):
-        """Own one cancellable read transport, independently of motion and its fault latch.
+        """Own one cancellable read transport, independently of motion.
 
-        Reads work with actuation disabled or a retained fault. Failure never stops
-        an actuator, clears/latches a motion fault, or replaces its last result.
+        Reads work with actuation disabled. Failure never stops
+        an actuator or replaces its last result.
         """
         if (not isinstance(args, dict) or args.keys() != {'timeout_s'}
                 or type(args.get('timeout_s')) not in (int, float)
@@ -330,7 +319,7 @@ class Motion:
                                  serial_timeout=cfg['serial_timeout_s'], cancelled=cancelled)
 
     def read_lift_state(self, args, peer_gone=lambda: False):
-        """Read live encoder feedback without taking motion ownership or changing the fault latch."""
+        """Read live encoder feedback without taking motion ownership."""
         if args != {}:
             raise HttpError(400, '读取升降柱状态不接受参数')
         cancelled, done = threading.Event(), threading.Event()
@@ -363,49 +352,11 @@ class Motion:
         self.emit('INFO' if result['state'] == 'succeeded' else 'ERROR', 'lift', '读取升降柱状态', result)
         return result
 
-    def clear_fault(self, args):
-        """Clear one inspected software fault without device IO, replay or cancellation reset.
-
-        Operator confirmation is an assertion supplied by the caller, not sensor evidence.
-        Keep the failed result and an audit record so clearance cannot turn failure into success.
-        """
-        fields = {'fault_id', 'operator_confirmed_stopped', 'reason'}
-        if not isinstance(args, dict) or args.keys() != fields:
-            raise HttpError(400, '清除故障需要 fault_id、operator_confirmed_stopped 和 reason')
-        if not isinstance(args['fault_id'], str) or not args['fault_id'].strip():
-            raise HttpError(400, 'fault_id 必须为当前状态返回的非空故障编号')
-        if args['operator_confirmed_stopped'] is not True:
-            raise HttpError(400, '需要操作员确认设备已停稳并检查现场；不能自动推断')
-        if not isinstance(args['reason'], str) or not args['reason'].strip() or len(args['reason']) > 1000:
-            raise HttpError(400, 'reason 必须为 1–1000 字符的现场检查或恢复说明')
-        with self.lock:
-            if self.closed or not self.done.is_set() or self.active is not None:
-                raise HttpError(409, '动作尚未结束或运行时正在关闭，不能清除故障')
-            if self.fault is None:
-                return {'state': 'succeeded', 'cleared': False, 'message': '当前没有软件故障，无需清除'}
-            if args['fault_id'] != self.fault_id:
-                raise HttpError(409, '故障编号已变化，请重新读取 ego_state 并检查当前故障')
-            record = self._clear_locked(args['reason'].strip())
-            result = {'state': 'succeeded', 'cleared': True, 'record': record,
-                      'motion_admitted': self.enabled and self.accepting and not self.cancel.is_set(),
-                      'message': '软件故障已清除；未复位设备、未归零、未重试上次动作'}
-        self.emit('INFO', 'motion', '已清除软件故障锁定；未发送设备指令', record)
-        return result
-
-    def _clear_locked(self, reason):
-        record = dict(fault_id=self.fault_id, previous_fault=self.fault, reason=reason,
-                      confirmation_source='operator', time=time.time())
-        self.fault, self.fault_id, self.fault_tool = None, None, None
-        self.last_fault_clear = record
-        return record
-
-    def enable_arms(self, fault_id):
-        """Manual recovery only, outside model turns. Preserve unrelated or superseding faults."""
+    def enable_arms(self):
+        """Manual recovery only, outside model turns."""
         with self.lock:
             if not self.enabled or self.closed or self.accepting or self.readers or not self.done.is_set():
                 raise HttpError(409, '当前未允许控制或有任务正在执行，无法使能双臂')
-            if self.fault_id != fault_id:
-                raise HttpError(409, '故障状态已变化，请刷新后核对现场')
             self.done.clear()
             self.active = {'tool': 'enable_arms', 'arguments': {}}
         result = {'state': 'failed', 'error': '使能意外中断', 'physical_result': 'unknown'}
@@ -423,13 +374,6 @@ class Motion:
             result = {'state': 'failed', 'error': str(exc), 'physical_result': 'unknown'}
         finally:
             with self.lock:
-                if result['state'] == 'succeeded':
-                    if self.fault_id == fault_id and self.fault_tool in (
-                            'arms_zero', 'load_arms_position', 'wam_operate', 'enable_arms'):
-                        result['cleared_fault_id'] = self._clear_locked('操作员点击双臂使能，已核实双臂驱动反馈')['fault_id']
-                elif self.fault is None:
-                    self._latch_fault(result, 'enable_arms')
-                result['fault_remaining'] = self.fault is not None
                 self.last_result = result
                 self.active = None
                 self.done.set()
@@ -509,6 +453,7 @@ class Motion:
 
     def execute(self, tool, args, peer_gone=lambda: False):
         """Execute one validated operation, with no automatic retry on uncertain results."""
+        turn = self.task
         args = validate_arguments(tool, args)
         target = None
         if tool == 'load_arms_position':
@@ -517,10 +462,11 @@ class Motion:
             target = composite.prepare(
                 self.composites, args, lambda name, follow: arm_restore.load(
                     self.config, self.positions_dir, name, follow),
-                self.config['navigation']['map'], validate_arguments)
+                self.config['navigation']['map'], validate_arguments,
+                lambda: self.query_locations({}, peer_gone))
         owner = self._require_camera()
         with self.lock:
-            if self.task is not owner:
+            if self.task is not owner or owner is not turn:
                 raise HttpError(409, '所属任务已结束')
             self._reserve(tool, args)
         return self._drive(tool, args, target, peer_gone, watch=owner.drops if owner else None)
@@ -540,8 +486,8 @@ class Motion:
                 raise HttpError(409, '双臂姿态录制期间不能运动')
             if tool in ('lift_move', composite.TOOL) and self.reading_lift:
                 raise HttpError(409, '升降柱状态读取期间不能执行升降')
-            if self.fault or not self.done.is_set() or self.cancel.is_set():
-                raise HttpError(409, '已有动作、已取消或存在未排除故障；请检查状态')
+            if not self.done.is_set() or self.cancel.is_set():
+                raise HttpError(409, '已有动作或任务已取消，请检查状态')
             if tool in ('wam_start', 'wam_operate') and self.wam_server_status:
                 status, detail = self.wam_server_status()
                 if status != 'online':
@@ -606,8 +552,6 @@ class Motion:
                 if task:
                     task.ended(result or {'state': 'failed', 'physical_result': 'unknown'})
                 self.last_result = result
-                if result is None or (result['state'] != 'succeeded' and not paused):
-                    self._latch_fault(result or {'error': '执行线程异常结束', 'physical_result': 'unknown'}, tool)
                 self.active = None
                 self.done.set()
         level = 'WARNING' if paused else 'INFO' if result['state'] == 'succeeded' else 'ERROR'
@@ -715,10 +659,7 @@ class Motion:
             if not done.wait(10):
                 raise HttpError(504, '设备只读连接尚未关闭')
         if not self.done.wait(20):
-            with self.lock:
-                self._latch_fault({'error': '停止等待超时，请现场检查或使用急停', 'physical_result': 'unknown'},
-                                  (self.active or {}).get('tool'))
-            raise HttpError(504, self.fault['error'])
+            raise HttpError(504, '停止等待超时，请现场检查或使用急停')
         state = self.state()
         if operator:
             state['interrupted_tool'] = tool

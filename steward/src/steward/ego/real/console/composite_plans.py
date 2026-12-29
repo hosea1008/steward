@@ -1,4 +1,5 @@
 """Read fixed robot action sequences only from marked blocks in composite-skills."""
+import math
 import re
 
 import yaml
@@ -67,10 +68,14 @@ def _stage(item):
 
 
 def _travel_stages(steps):
-    """Allow a single backward jog followed by one lift and an X-then-Y route."""
-    if (len(steps) != 2 or not isinstance(steps[0], dict) or steps[0].keys() != {'move_for_duration'}
+    """Require an explicit warehouse radius on the departure step."""
+    if (len(steps) != 2 or not isinstance(steps[0], dict)
+            or steps[0].keys() != {'if_within_location_m', 'move_for_duration'}
             or not isinstance(steps[1], dict) or steps[1].keys() != {'parallel'}):
-        raise ValueError('移动组合需先后退，再并行执行升降和曼哈顿导航')
+        raise ValueError('移动组合需用 if_within_location_m 声明后退条件，再并行执行升降和曼哈顿导航')
+    radius = steps[0]['if_within_location_m']
+    if type(radius) not in (int, float) or not math.isfinite(radius) or radius <= 0:
+        raise ValueError('if_within_location_m 必须是正数，单位米')
     group = steps[1]['parallel']
     if (not isinstance(group, list) or len(group) != 2
             or any(not isinstance(item, dict) or len(item) != 1 for item in group)):
@@ -95,7 +100,7 @@ def _travel_stages(steps):
         validate_arguments('navigate_to_pose', dict(settings, map_name='map', x=0, y=0, heading_deg=0))
     except HttpError as exc:
         raise ValueError(f'移动参数无效，{exc}') from exc
-    return Travel(retreat, lift, settings)
+    return Travel(retreat, radius, lift, settings)
 
 
 def _parse_block(body, plans):

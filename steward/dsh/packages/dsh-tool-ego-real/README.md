@@ -1,6 +1,6 @@
 # Real robot tools
 
-The default export and `./provider` implement the workstation admission API used by the native `ego-real` profile. `./motion` registers `query_locations`, `query_materials`, `run_composite_skill`, `get_navigation_state`, `navigate_to_pose`, `move_for_duration`, `get_lift_state`, `lift_move`, `wam_operate`, `arms_zero`, `control_gripper`, `record_arms_position`, `list_arms_positions`, `load_arms_position`, `clear_motion_fault`, `ego_state` and `body_stop` for the real console's native overlay. The model calls existing tools directly; registrations use the normal guarded tool pipeline and are disposed with their plugin.
+The default export and `./provider` implement the workstation admission API used by the native `ego-real` profile. `./motion` registers `query_locations`, `query_materials`, `run_composite_skill`, `get_navigation_state`, `navigate_to_pose`, `move_for_duration`, `get_lift_state`, `lift_move`, `wam_operate`, `arms_zero`, `control_gripper`, `record_arms_position`, `list_arms_positions`, `load_arms_position`, `ego_state` and `body_stop` for the real console's native overlay. The model calls existing tools directly; registrations use the normal guarded tool pipeline and are disposed with their plugin.
 
 For recorded turns only, the console loads `./inference-timing` to timestamp main agent model streams. The private JSON subprocess emits one `steward_inference` start per attempt and a terminal status when the stream closes. The attempt number resets with the turn. These events contain no prompt or response content and do not enter the model context or DSH session log.
 
@@ -10,7 +10,7 @@ The console owns the loopback Motion runtime and passes connection settings in i
 
 The [console guide](../../../src/steward/ego/real/console/README.md) owns deployment, parameter units, fixed speed limits, explicit homing, stop guarantees and live-test restrictions. Motion supervises the VeOmni client launched by the configured Piper script. No material names, target coordinates or factory routes are built into these tools.
 
-`clear_motion_fault` calls `ctx.ego.motion.clearFault`, implemented by the provider's private `/clear-fault` request. The runtime requires the current `fault_id`, an explicit operator stop/inspection acknowledgement and a reason. It atomically rejects stale identities and unfinished operations, preserves failure evidence, and logs the clearance. No device transport is opened; hardware faults and lift origin are untouched. Clearance does not reset cancellation, enable actuation or retry a failed operation. The confirmation is operator-supplied information, not independent sensor evidence. See the console guide for operator wording and recovery limits.
+**Migration for real-console integrations.** Remove calls to `clear_motion_fault`, `ctx.ego.motion.clearFault` and the private `/clear-fault` route. Read `ego_state.last_result` for failure and stop feedback. The console no longer issues `fault_id` or requires a separate clearance. Confirm current device state before issuing a new action. Refresh the console page after upgrading so `POST /api/arms/enable` sends only `generation` and `nonce`. Verify that an interrupted sequence ends without replay and that the next command is evaluated against current conditions.
 
 Build with `pnpm --dir steward/dsh run build` from the repository root. The recorded `test/ego-motion.test.mjs` scenario runs the production overlay against mock model and motion endpoints; `test/ego-motion-service.test.mjs` checks provider substitution, missing capabilities, cancellation and registration disposal; `test/ego-real.test.mjs` covers the separate workstation path.
 
@@ -25,7 +25,7 @@ Build with `pnpm --dir steward/dsh run build` from the repository root. The reco
 调用路径固定为：模型工具 → `ctx.ego` 服务接口 → 真机 provider → Python 运行时 → 设备驱动。模型工具只依赖服务定义，不能直接请求 HTTP、打开设备、读取设备凭据或用 `instanceof` 依赖某个具体 provider。Task context 中的物料位置等资料也不属于工具实现。
 
 1. **定义服务能力。** 在 [dsh-ego 服务定义](../dsh-ego/src/index.ts) 中声明参数、返回值和取消语义。导航、升降控制和升降柱状态查询使用可选的 `EgoMotion` 能力，只读导航查询使用独立的可选 `EgoNavigation`；其他 provider 未实现该能力时不应伪造支持。工具插件必须在注册前检查所需能力，缺失时明确报错。新的能力不应为了复用接口而冒充 ESim 预测。
-2. **实现运行时和驱动。** 设备协议放在 `steward/src/steward/ego/real/drivers/`，地址来自设备配置，目标来自入参。在 `motion.py` 中完成参数校验和执行分派，复用当前的动作串行化、取消、超时和故障处理。只读查询使用独立连接及取消生命周期；查询失败或取消只关闭查询连接，不停止设备、不修改运动故障或覆盖动作结果，并允许故障锁定和禁用运动时诊断。设备访问前拒绝无效参数，固定限速不交给模型修改。明确何时可报告成功、停止有哪些反馈，以及通信失败后哪些结果未知。打开设备不能自动运动。
+2. **实现运行时和驱动。** 设备协议放在 `steward/src/steward/ego/real/drivers/`，地址来自设备配置，目标来自入参。在 `motion.py` 中完成参数校验和执行分派，复用当前的动作串行化、取消、超时和故障处理。只读查询使用独立连接及取消生命周期；查询失败或取消只关闭查询连接，不停止设备、不覆盖动作结果，并允许禁用运动时诊断。设备访问前拒绝无效参数，固定限速不交给模型修改。明确何时可报告成功、停止有哪些反馈，以及通信失败后哪些结果未知。打开设备不能自动运动。
 3. **实现 provider。** 在 [motion-provider.ts](src/motion-provider.ts) 中实现服务方法，将业务参数转换成运行时请求。地址、私有 token、HTTP 路径和传输超时只放在这一层；逐层传递 `AbortSignal`，不自动重试结果不确定的动作。需要新增运行时能力时同时更新服务定义，不能让工具绕过接口补发请求。
 4. **注册模型工具。** 在 [motion.ts](src/motion.ts) 中声明 `inject: ['ego', 'tools', 'llm', 'attachments']`，通过 `ctx.effect(() => ctx.tools.register(...))` 注册和释放工具。执行函数只调用 `ctx.ego` 暴露的方法。描述写清用途、物理效果、前提、完成证据和失败处理；参数说明写清单位、坐标系、范围、必填项和互斥关系。Harness 自动把描述和参数定义送入模型请求，代码注释不会替代工具描述。
 5. **装配与展示。** 控制台的 [RealChat.patch](../../../src/steward/ego/real/console/chat.py) 为当前 Harness 实例选择一个 Ego provider 和明确的工具插件。不要同时加载仿真工具包或恢复代码执行。网页目录仍从 `Motion.state().tools` 读取，新增动作需要同步该列表；需要中文展示时补充控制台本地化文案。当前流程并非跨 Python、TypeScript 和网页的一处自动注册。
@@ -39,7 +39,7 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 `query_locations` 经 `ctx.ego.materials.queryLocations` 和私有 `/query-locations` 直接读取库位接口。支持无参数列出全部、只统计数量及按库位编号批量查询。空库位也有位姿，查询本身不发起导航。
 
-`query_materials` 通过 `ctx.ego.materials.query` 和私有 `/query-materials` 读取当前配置的物料系统。驱动按编码关联库存与库位，不选择抓取动作。只读请求支持取消，禁用运动或故障锁定时也能查询。按单取料、规格选择和逐件计数由 Task Context 说明。结果字段与库存一致性见[控制台指南](../../../src/steward/ego/real/console/README.md)，接口联调测试在 `tests/test_real_materials.py`。
+`query_materials` 通过 `ctx.ego.materials.query` 和私有 `/query-materials` 读取当前配置的物料系统。驱动按编码关联库存与库位，不选择抓取动作。只读请求支持取消，禁用运动时也能查询。按单取料、规格选择和逐件计数由 Task Context 说明。结果字段与库存一致性见[控制台指南](../../../src/steward/ego/real/console/README.md)，接口联调测试在 `tests/test_real_materials.py`。
 
 ## 自动执行组合技能
 
@@ -49,7 +49,7 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 ## 夹爪开闭
 
-`control_gripper` 经 `ctx.ego.manipulation.controlGripper` 调用 Motion 的 `/execute`，复用运动互斥、故障锁和独立 Piper worker。驱动 [gripper.py](../../../src/steward/ego/real/drivers/gripper.py) 只连接选中的侧，检查硬件状态，打开时先取得各侧最大行程，再向每个选中的夹爪发送一次 `GripperCtrl`。不切换控制模式，不发送关节、归零或双臂急停指令。取消只能阻止尚未发送的指令。失败保留软件故障和已知下发进度，不自动重试。参数和返回值见[控制台指南](../../../src/steward/ego/real/console/README.md#单独开闭夹爪)。
+`control_gripper` 经 `ctx.ego.manipulation.controlGripper` 调用 Motion 的 `/execute`，复用运动互斥和独立 Piper worker。驱动 [gripper.py](../../../src/steward/ego/real/drivers/gripper.py) 只连接选中的侧，检查硬件状态，打开时先取得各侧最大行程，再向每个选中的夹爪发送一次 `GripperCtrl`。不切换控制模式，不发送关节、归零或双臂急停指令。取消只能阻止尚未发送的指令。失败保留错误和已知下发进度，不自动重试。参数和返回值见[控制台指南](../../../src/steward/ego/real/console/README.md#单独开闭夹爪)。
 
 ## 双臂姿态录制
 
@@ -57,7 +57,7 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 ## 查询双臂姿态
 
-`list_arms_positions` 不接收参数，通过 `ctx.ego.manipulation.listArmsPositions` 和私有 `/list-arms-positions` 路由读取当前配置的已保存记录。查询与加载共用机器人、设备和轴参数校验。查询不走运动执行入口，不连接设备，也不修改上次动作结果和故障锁。字段和不完整列表的处理见[控制台指南](../../../src/steward/ego/real/console/README.md#查询双臂姿态)。
+`list_arms_positions` 不接收参数，通过 `ctx.ego.manipulation.listArmsPositions` 和私有 `/list-arms-positions` 路由读取当前配置的已保存记录。查询与加载共用机器人、设备和轴参数校验。查询不走运动执行入口，不连接设备，也不修改上次动作结果。字段和不完整列表的处理见[控制台指南](../../../src/steward/ego/real/console/README.md#查询双臂姿态)。
 
 ## 加载双臂姿态
 
@@ -89,10 +89,10 @@ WAM 成功仅表示完整执行或按请求提前结束，保留 `task_success=u
 
 ## 底盘定时移动
 
-`move_for_duration` → `ctx.ego.motion.moveForDuration` → provider `/execute` → `Motion` → `drivers/timed_move.py`。驱动独立保存 NAVIS 虚拟摇杆协议，不导入或启动 `../NAVIS`。复用 `navigation.websocket_url`，不读取地图或物料位置，不发送导航任务、自动恢复或 HTTP 登录。与其他运动共用串行化、禁用运动检查、取消和故障锁。
+`move_for_duration` → `ctx.ego.motion.moveForDuration` → provider `/execute` → `Motion` → `drivers/timed_move.py`。驱动独立保存 NAVIS 虚拟摇杆协议，不导入或启动 `../NAVIS`。复用 `navigation.websocket_url`，不读取地图或物料位置，不发送导航任务、自动恢复或 HTTP 登录。与其他运动共用串行化、禁用运动检查和取消。
 
 `direction` 与 `duration_s` 必填，`speed` 可选、默认 0.2、固定上限 0.5；校验由运行时在打开连接之前完成，不静默截断超限值。方向、单位和范围由工具参数描述送入模型，部署、使用限制及结果语义见控制台指南。修改默认速度或范围时同步运行时解析、工具描述、网页文案和行为测试；地图导航使用独立的可选参数 `linear_speed_m_s`（0.1–0.5 m/s）和 `angular_speed_rad_s`（0.1–0.8 rad/s），均默认 0.2，由 Motion 解析并验证上限后送入控制器。
 
-操作员明确指令作为现场观察后的执行授权。模型在任务范围内自主调用工具，优先复用当前反馈和默认速度参数。独立查询和技能加载可一并发起，涉及并行运动时使用已声明的组合。工具描述区分执行失败与缺少独立物理效果验证，后者不单独增加审批步骤。故障锁、参数校验、限速和取消语义仍由运行时执行，故障恢复不能伪造操作员的停稳检查事实。
+操作员明确指令作为现场观察后的执行授权。模型在任务范围内自主调用工具，优先复用当前反馈和默认速度参数。独立查询和技能加载可一并发起，涉及并行运动时使用已声明的组合。工具描述区分执行失败与缺少独立物理效果验证，后者不单独增加审批步骤。参数校验、限速和取消仍由运行时执行。
 
-交互策略的真实模型回归可用 `STEWARD_TEST_DIRECT_COMMANDS=1 STEWARD_PYTHON=python3 node --test steward/dsh/test/ego-direct-commands-live.test.mjs`，需预先设置 `DEEPSEEK_API_KEY`。它只连接隔离的模拟机器人接口，覆盖移动前双臂归零、单独归零、只读查询胶带预设、缺失时长及已有故障；普通指令中不额外加入“已安全”或“无需确认”等提示。
+交互策略的真实模型回归可用 `STEWARD_TEST_DIRECT_COMMANDS=1 STEWARD_PYTHON=python3 node --test steward/dsh/test/ego-direct-commands-live.test.mjs`，需预先设置 `DEEPSEEK_API_KEY`。它只连接隔离的模拟机器人接口，覆盖移动前双臂归零、单独归零、只读查询胶带预设、缺失时长及禁用运动；普通指令中不额外加入“已安全”或“无需确认”等提示。

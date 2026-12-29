@@ -58,7 +58,7 @@ def test_agent_attention_is_explicit_timed_and_independent_of_faults(fixture, tm
             send(mode='attention', reason='inactive')
         motion.begin()
         with motion.lock:
-            motion._latch_fault(dict(error='fixture'))
+            motion.last_result = dict(error='fixture')
         for args in ({}, {'mode': 'attention'}, {'mode': 'attention', 'reason': '  '},
                      {'mode': 'blue'}, {'mode': 'idle', 'port': '/dev/ttyUSB0'}):
             with pytest.raises(HttpError):
@@ -72,7 +72,7 @@ def test_agent_attention_is_explicit_timed_and_independent_of_faults(fixture, tm
         assert send(mode='idle')['state'] == 'failed'
         motion.stop()
         motion.alarm_light.automatic('idle')
-        assert motion.fault == dict(error='fixture')
+        assert motion.last_result == dict(error='fixture')
         assert 5.8 <= frame(master, OFF, 8) - alarm < 7.5
         frame(master, GREEN)
     finally:
@@ -233,7 +233,7 @@ def test_background_wam_stays_yellow_until_driver_exits(fixture, tmp_path, monke
         assert not select.select([master], [], [], .2)[0]
         release.set()
         assert motion.done.wait(2)
-        assert motion.fault['error'] == 'mock WAM failure'
+        assert motion.last_result['error'] == 'mock WAM failure'
         frame(master, OFF)
         frame(master, GREEN if early_idle else GREEN_FLASH)
     finally:

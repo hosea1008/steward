@@ -82,7 +82,7 @@ def test_v11_wakes_waiter_requests_finish_and_retains_review_frames(rig, monkeyp
     event = next(e for e in result['events'] if e['kind'] == 'object_dropped')
     assert event['level'] == 'CRITICAL'
     assert motion.done.wait(1)
-    assert motion.last_result['state'] == 'paused' and not motion.fault and not alarms
+    assert motion.last_result['state'] == 'paused' and not alarms
     with pytest.raises(HttpError, match='detect_drops'):
         motion.execute('control_gripper', GRIP)
     evidence = motion.monitor('detect_drops', dict(event_id=event['id']))
@@ -96,7 +96,7 @@ def test_v11_wakes_waiter_requests_finish_and_retains_review_frames(rig, monkeyp
 
 
 @pytest.mark.parametrize('bad', [True, False])
-def test_drop_holds_arm_skips_followups_and_preserves_unrelated_faults(rig, monkeypatch, bad):
+def test_drop_holds_arm_skips_followups_and_allows_new_request_after_review(rig, monkeypatch, bad):
     motion, watch, alarms = rig
     fake_camera(watch)
     monkeypatch.setattr(arm_restore, 'load', lambda *a: {})
@@ -104,6 +104,9 @@ def test_drop_holds_arm_skips_followups_and_preserves_unrelated_faults(rig, monk
     class Arm:
         def execute(self, tool, args, *, operator_stop, target):
             calls.append(tool)
+            if len(calls) > 1:
+                assert not operator_stop.is_set()
+                return dict(state='succeeded', arrival_confirmed=True)
             inject(watch)
             assert operator_stop.is_set()
             return dict(HOLD, stop=dict(HOLD['stop'], error='hold failed')) if bad else HOLD
@@ -115,7 +118,15 @@ def test_drop_holds_arm_skips_followups_and_preserves_unrelated_faults(rig, monk
     result = motion.execute('run_composite_skill', dict(name='test'))
     assert calls == ['load_arms_position'] and not alarms
     assert result['state'] == ('failed' if bad else 'paused')
-    assert bool(motion.fault_id) is bad
+    assert motion.last_result == result
+    args = dict(name='左臂观察采集框', follow_gripper=False)
+    with pytest.raises(HttpError, match='detect_drops'):
+        motion.execute('load_arms_position', args)
+    motion.monitor('detect_drops', {})
+    assert calls == ['load_arms_position']
+    fake_camera(watch)
+    assert motion.execute('load_arms_position', args)['state'] == 'succeeded'
+    assert calls == ['load_arms_position', 'load_arms_position']
     assert not motion.operator_stop.is_set() and not motion.cancel.is_set()
 
 
@@ -143,7 +154,7 @@ def test_stale_camera_interrupts_blocking_wam_and_blocks_further_motion(rig, mon
     motion.arm_factory = lambda *_: Arm()
     result = motion.execute('wam_operate', WAM)
     assert result['finish_reason'] == 'drop_detector_unavailable' and result['state'] == 'paused'
-    assert alarms == ['attention'] and not motion.fault
+    assert alarms == ['attention']
     fake_camera(watch)
     with pytest.raises(HttpError, match='本轮禁止运动'):
         motion.execute('control_gripper', GRIP)
@@ -167,7 +178,7 @@ def test_held_retreat_stops_at_detection_and_requires_stop_write(rig, ack):
     motion.timed_move_factory = Jog
     result = motion.execute('move_for_duration', dict(direction='backward', duration_s=2.5))
     assert result['state'] == ('paused' if ack else 'failed')
-    assert bool(motion.fault_id) is not ack
+    assert motion.last_result == result
     assert not alarms
 
 
@@ -234,7 +245,7 @@ def test_parallel_release_holds_both_branches_before_opening(rig, monkeypatch, f
     result = motion.execute('run_composite_skill', dict(name='place'))
     assert calls == ['load_arms_position', 'lift_stop'] and not alarms
     assert result['state'] == ('failed' if fault_bits else 'paused')
-    assert bool(motion.fault_id) == bool(fault_bits)
+    assert motion.last_result == result
 
 
 def test_pre_motion_hits_do_not_suppress_first_drop_and_frozen_ids_do_not_refresh():

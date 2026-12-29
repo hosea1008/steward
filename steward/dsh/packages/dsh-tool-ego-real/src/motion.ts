@@ -80,7 +80,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'run_composite_skill',
-    description: 'Run a named automatic sequence declared in the current composite-skills SKILL.md. Read that skill first and select an exact steward-composite name matching the task. One blocking call executes all steps, joining each parallel group before continuing. For rapid repositioning with lift adjustment use move_to_target with all four target fields. It backs up once, then runs X-before-Y navigation at the speed caps in parallel with lift travel. Do not add a separate retreat. Omit target fields for placement. Start move_to_target with both arms zeroed. Placement is a held-object exception. Inspect steps after interruption to avoid duplicating completed actions. Gripper commands do not verify grasp or release.',
+    description: 'Run a named automatic sequence declared in the current composite-skills SKILL.md. Read that skill first and select an exact steward-composite name matching the task. One blocking call executes all steps, joining each parallel group before continuing. For rapid repositioning with lift adjustment use move_to_target with all four target fields. It checks all bins on the current map and backs up 0.3 m only if the start is within 1 m of any bin, then runs X-before-Y navigation at the speed caps in parallel with lift travel. Do not add a separate retreat. Omit target fields for placement. Start move_to_target with both arms zeroed. Placement is a held-object exception. Inspect steps after interruption to avoid duplicating completed actions. Gripper commands do not verify grasp or release.',
     parameters: {
       name: { type: 'string', required: true, description: 'Exact name in a steward-composite block. No inline steps or argument overrides.' },
       x: { type: 'number', description: 'Travel only. Target X on the active map, meters.' },
@@ -121,12 +121,12 @@ export function apply(ctx: Context, config: Config = {}): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'get_navigation_state',
-    description: 'Read current chassis navigation feedback from the device, unlike cached ego_state. Returns absolute map x/y in meters, heading_deg from map +X, map name, localization validity, scheduler and navigation status, task identity and progress. Read-only: no movement, stop, reset or fault clearance. Available with a software fault or motion disabled. Require state=succeeded and pose_valid=true before using coordinates; reading successfully does not prove physical rest or navigation success. Receive timestamps are host times; the two topics are not an atomic sensor snapshot.',
+    description: 'Read current chassis navigation feedback from the device, unlike cached ego_state. Returns absolute map x/y in meters, heading_deg from map +X, map name, localization validity, scheduler and navigation status, task identity and progress. Read-only: no movement, stop, reset or fault clearance. Available with motion disabled. Require state=succeeded and pose_valid=true before using coordinates; reading successfully does not prove physical rest or navigation success. Receive timestamps are host times; the two topics are not an atomic sensor snapshot.',
     parameters: { timeout_s: { type: 'number', required: true, description: 'Wait for both feedback topics, 0.1–30 seconds; authentication and connection have separate bounded timeouts.' } },
     output, execute: async (args, exec) => json(await navigation.readState(args, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'ego_state', description: 'Read cached real-motion state, faults, configured map, speed limits and lift_origin. Check before the first motion if not already known. lift_origin.origin=homed_this_boot means the lift homed successfully during this host boot. Use list_arms_positions to find saved poses. Does not contact actuators or measure the current pose.',
+    name: 'ego_state', description: 'Read cached real-motion state, last_result, configured map, speed limits and lift_origin. Check before the first motion if not already known. lift_origin.origin=homed_this_boot means the lift homed successfully during this host boot. Use list_arms_positions to find saved poses. Does not contact actuators or measure the current pose.',
     parameters: {}, output, execute: async (_, exec) => json(await ego.summary(exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
@@ -155,7 +155,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'get_lift_state',
-    description: 'Read the current lift column height and status directly from the motor controller. Returns encoder height_mm, speed_rpm, current_a, down_limit, up_limit and fault_bits. Read-only, including when motion is disabled or fault-latched. Unavailable during lift_move. state=succeeded means the read succeeded. Check fault_bits separately. origin=homed_this_boot and homed_at_unix_s record successful homing during this host boot. Use absolute height without another homing warning unless the lift separately lost power or feedback contradicts it. origin=unverified means no valid record, not a motor fault. Never move, stop or home the lift to answer a status query.',
+    description: 'Read the current lift column height and status directly from the motor controller. Returns encoder height_mm, speed_rpm, current_a, down_limit, up_limit and fault_bits. Read-only, including when motion is disabled. Unavailable during lift_move. state=succeeded means the read succeeded. Check fault_bits separately. origin=homed_this_boot and homed_at_unix_s record successful homing during this host boot. Use absolute height without another homing warning unless the lift separately lost power or feedback contradicts it. origin=unverified means no valid record, not a motor fault. Never move, stop or home the lift to answer a status query.',
     parameters: {}, output, execute: async (_, exec) => json(await motion.readLiftState(exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
@@ -169,22 +169,13 @@ export function apply(ctx: Context, config: Config = {}): void {
     }, output, execute: async (args, exec) => json(await motion.moveLift(args, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'clear_motion_fault',
-    description: 'Clear the console software motion-fault latch after the operator explicitly requests recovery and confirms the robot has stopped and the situation has been inspected. First read ego_state and use its current fault_id. Never invent operator confirmation or clear automatically after failure. No hardware reset, homing, movement, or retry is performed; previous failure evidence remains. Rejects active operations and stale fault IDs. Does not undo body_stop or enable motion; after stopping this turn, wait for a new operator turn before motion. A cleared latch does not prove hardware health or establish a lift origin.',
-    parameters: {
-      fault_id: { type: 'string', required: true, description: 'Exact current fault_id from ego_state; never guess or reuse an older fault ID.' },
-      operator_confirmed_stopped: { type: 'boolean', required: true, description: 'Must be true only when the operator has explicitly confirmed physical rest and inspection for this fault.' },
-      reason: { type: 'string', required: true, description: 'Operator-provided inspection/recovery reason, 1–1000 characters; not a claim of sensor verification.' },
-    }, output, execute: async (args, exec) => json(await motion.clearFault(args, exec.signal)),
-  })))
-  ctx.effect(() => ctx.tools.register(defineTool({
     name: 'wam_operate',
     description: 'Blocking WAM execution, only for explicitly unmonitored requests. For monitored work use wam_start. Moves real arms using the configured client without navigation or automatic zero. Execution cannot verify grasp or release. Check the physical result before deciding whether to retry.',
     parameters: wamParameters, output, execute: async (args, exec) => json(await manipulation.operateWam(args, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'arms_zero',
-    description: 'Move both real Piper arms to zero joint angles. Use the default joint speed of 50% without asking unless a different speed is requested. open_grippers defaults to true and commands maximum opening on each gripper and can release held objects; false leaves gripper targets unchanged. A zeroing command includes opening the grippers by default; do not ask whether to open them. Explicit open_grippers=false preserves their targets. An explicit zeroing command authorizes the motion after operator site observation; do not routinely ask for clearance again. No lift movement or automatic hardware fault reset. Success requires five fresh consecutive readings of all joints within 1 degree. When opening, check gripper_arrival_confirmed separately. An opening error over 10 mm only gives a warning. Report it without retrying or stopping. Do not infer object release from joint arrival. During motion, failure or cancellation requests electronic stop and latches a fault, which can allow the arms to drop. Clearing a software fault does not reset device emergency stop.',
+    description: 'Move both real Piper arms to zero joint angles. Use the default joint speed of 50% without asking unless a different speed is requested. open_grippers defaults to true and commands maximum opening on each gripper and can release held objects; false leaves gripper targets unchanged. A zeroing command includes opening the grippers by default; do not ask whether to open them. Explicit open_grippers=false preserves their targets. An explicit zeroing command authorizes the motion after operator site observation; do not routinely ask for clearance again. No lift movement or automatic hardware fault reset. Success requires five fresh consecutive readings of all joints within 1 degree. When opening, check gripper_arrival_confirmed separately. An opening error over 10 mm only gives a warning. Report it without retrying or stopping. Do not infer object release from joint arrival. Operator stops and drop interruptions request a joint hold with 3 degree feedback tolerance. Check stop feedback before deciding on a new action. A hardware emergency stop requires separate recovery.',
     parameters: {
       timeout_s: { type: 'number', required: true, description: 'Whole operation timeout, 0.1–600 seconds; normally 30 seconds.' },
       speed_percent: { type: 'integer', description: 'Joint speed for both arms as an integer percentage, 1–100. Default 50. Does not change gripper settings.' },
@@ -192,7 +183,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     }, output, execute: async (args, exec) => json(await manipulation.zeroArms(args, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'body_stop', description: 'Cancel this turn’s motion and wait for feedback. Inspect fault and stop acknowledgement; requesting stop does not establish physical rest. No further motion is admitted in this turn.',
+    name: 'body_stop', description: 'Cancel this turn’s motion and wait for feedback. Inspect last_result and stop acknowledgement; requesting stop does not establish physical rest. No further motion is admitted in this turn.',
     parameters: {}, output, execute: async (_, exec) => json(await ego.stop(exec.signal)),
   })))
 }

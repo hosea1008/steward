@@ -439,7 +439,7 @@ class Console:
                 with self.lock:
                     self.wam_nonce = secrets.token_urlsafe(24)
 
-    def enable_arms(self, generation, nonce, fault_id):
+    def enable_arms(self, generation, nonce):
         """Consume a single operator action and pin the selected robot through recovery."""
         with self._operator_action():
             with self.lock:
@@ -451,7 +451,7 @@ class Console:
                 self.enabling_arms = True
                 self.enable_nonce = None
             try:
-                return self.agent.motion.enable_arms(fault_id)
+                return self.agent.motion.enable_arms()
             finally:
                 with self.lock:
                     self.enabling_arms = False

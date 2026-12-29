@@ -68,7 +68,7 @@ def test_actuation_disabled_never_creates_arm_worker(tool, args):
         m.close()
 
 
-def test_failed_worker_latches_fault_and_prevents_followup():
+def test_failed_worker_reports_failure_without_replaying():
     calls = []
     class Worker:
         def __init__(self, cfg, cancelled): pass
@@ -80,8 +80,7 @@ def test_failed_worker_latches_fault_and_prevents_followup():
     try:
         m.begin()
         assert m.execute('wam_operate', WAM)['state'] == 'failed'
-        assert m.state()['fault_id']
-        with pytest.raises(HttpError): m.execute('arms_zero', ZERO)
+        assert m.last_result['state'] == 'failed'
         assert calls == ['wam_operate']
     finally: m.close()
 
@@ -103,7 +102,7 @@ def test_arm_execution_serializes_with_lift_and_receives_turn_cancel():
         assert started.wait(1)
         with pytest.raises(HttpError): m.execute('lift_move', dict(action='home', timeout_s=1))
         m.stop()
-        assert m.state()['fault']
+        assert m.state()['last_result']
     finally:
         m.stop(); thread.join(1); m.close()
 
