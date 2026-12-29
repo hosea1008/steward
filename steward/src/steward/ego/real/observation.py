@@ -108,6 +108,16 @@ class Frames:
                     if type(seq) is int and 0 <= seq < 10**19 and type(fps) in (int, float) and 1 <= fps <= 60:
                         self.third_clock = seq, now - third_status['age_ms']/1000, fps
 
+    def third_fresh(self, sequence, received):
+        """Reject delayed or unnumbered input before it reaches the motion detector."""
+        with self.lock:
+            live, checked = self.health.get('third', (False, 0.))
+            now = time.monotonic()
+            if not live or now - checked > self.stale or sequence is None or not self.third_clock:
+                return False
+            latest, sampled, fps = self.third_clock
+            return now - received <= .5 and now - sampled + (latest - sequence) / fps <= .5
+
     def select(self, cameras, at=None, *, head_since=None):
         """Reject stale, missing, frozen or poorly aligned views as one observation."""
         with self.lock:

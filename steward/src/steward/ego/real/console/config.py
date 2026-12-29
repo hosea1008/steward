@@ -67,6 +67,8 @@ def validate(value: dict) -> dict:
         if not isinstance(third, dict) or 'third' in seen:
             raise ValueError('third_camera 需要独立配置，不能与机载相机共用 third ID')
         _text(third.get('name'), 'third_camera.name')
+        if type(third.get('drop_detection', False)) is not bool:
+            raise ValueError('third_camera.drop_detection 必须为布尔值')
         for field in ('stream_url', 'snapshot_url', 'status_url'):
             _url(third.get(field), f'third_camera.{field}')
         if 'rtsp_url' in third:

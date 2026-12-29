@@ -12,12 +12,14 @@ from urllib.request import ProxyHandler, build_opener
 from ..drivers.wam import adapter
 
 
-def fetch(url: str, timeout: float, limit: int = 4_000_000) -> tuple[bytes, str]:
+def fetch(url: str, timeout: float, limit: int = 4_000_000, *, headers=None) -> tuple[bytes, str]:
     """Read a bounded device response directly, without workstation proxy settings."""
     with build_opener(ProxyHandler({})).open(url, timeout=timeout) as response:
         data = response.read(limit + 1)
         if len(data) > limit:
             raise ValueError('设备响应超过大小限制')
+        if headers is not None:
+            headers['frame_id'] = response.headers.get('X-Frame-Id')
         return data, response.headers.get_content_type()
 
 

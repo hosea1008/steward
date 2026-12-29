@@ -36,19 +36,22 @@ _PRESETS['attention'] = (7, 2, '人工介入，红灯闪烁和间歇蜂鸣')
 FRAMES = {mode: bytes((0xA0, address, op, 0xA0 + address + op))
           for mode, (address, op, _) in _PRESETS.items()}
 TOOL_MODES = tuple(_PRESETS)
+# Hongming channels 4–7 all drive the buzzer, including combined light commands.
+_AUDIBLE = {name for name, (address, _, _) in _PRESETS.items() if 4 <= address <= 7}
 GAP_S = .11
 SIGNAL_S = 6
 STEADY_S = 10
 
 
 class AlarmLight:
-    """Serialize signals outside the motion lock. Only an explicit tool request can sound the buzzer."""
+    """One serial writer gates all audible output for the lifetime of this connection."""
 
     def __init__(self, config, emit):
         self.port = config['alarm_light']['port']
         self.lift = config['lift']['port']
         self.emit = emit
         self.status = ('unknown', '等待首次发送')
+        self.buzzer_enabled = False
         self._queue = queue.Queue()
         self._fd = None
         self._next_write = 0.
@@ -66,6 +69,12 @@ class AlarmLight:
         """Return the completion for this exact command, without claiming hardware confirmation."""
         result = Future()
         self._queue.put((mode, cancelled, result))
+        return result
+
+    def set_buzzer(self, enabled: bool) -> Future:
+        """Serialize the console switch with all manual and automatic alarm requests."""
+        result = Future()
+        self._queue.put(('allow_sound' if enabled else 'mute_sound', None, result))
         return result
 
     def close(self):
@@ -102,6 +111,8 @@ class AlarmLight:
             raise OSError('报警灯串口帧写入不完整')
 
     def _show(self, mode, cancelled=None):
+        # Keep the requested mode and timer in the tool result. Only change the wire output.
+        output = 'red_flash' if mode in _AUDIBLE and not self.buzzer_enabled else mode
         try:
             self._connect()
             self._write('off')
@@ -109,14 +120,14 @@ class AlarmLight:
                 time.sleep(max(0, self._next_write - time.monotonic()))
                 if cancelled and cancelled():
                     return dict(state='cancelled', mode=mode)
-                self._write(mode)
+                self._write(output)
         except (OSError, termios.error) as exc:
             self._disconnect()
             message = f'报警灯发送失败，请检查串口和现场灯声状态：{exc}'
             self.status = ('unavailable', message)
             self.emit('ERROR', 'alarm_light', message)
             return dict(state='failed', mode=mode, error=message, physical_result='unknown')
-        message = _PRESETS[mode][2] + '指令已发送，设备无回执'
+        message = _PRESETS[output][2] + '指令已发送，设备无回执'
         self.status = ('available', message)
         self.emit('INFO', 'alarm_light', message)
         return dict(state='succeeded', mode=mode, physical_result='unconfirmed')
@@ -141,6 +152,14 @@ class AlarmLight:
                 if mode == 'off' and future is None:
                     self._show('off')
                     return
+                if mode in ('allow_sound', 'mute_sound'):
+                    self.buzzer_enabled = mode == 'allow_sound'
+                    result = dict(state='succeeded')
+                    # Muting takes effect during an alarm. Enabling never replays a muted request.
+                    if not self.buzzer_enabled and override in _AUDIBLE:
+                        result = self._show('red_flash')
+                    future.set_result(result)
+                    continue
                 if future is None:
                     if mode in ('motion_start', 'motion_end'):
                         moving = mode == 'motion_start'

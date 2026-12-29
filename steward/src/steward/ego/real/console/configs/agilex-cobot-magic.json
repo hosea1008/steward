@@ -4,6 +4,7 @@
   "model": "agilex-cobot-magic",
   "description": "移动底盘 · 升降柱 · 双 Piper 机械臂 · 三路机载相机和第三人称相机",
   "third_camera": {
+    "drop_detection": true,
     "name": "第三人称相机 · Logitech C920",
     "rtsp_url": "rtsp://192.168.8.151:8554/third",
     "preview_url": "http://192.168.8.151:5000/",

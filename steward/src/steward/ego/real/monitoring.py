@@ -1,4 +1,4 @@
-"""One turn owns a passive observer, bounded evidence queue and at most one active WAM."""
+"""One turn owns optional observers, local drop detection and at most one active WAM."""
 from __future__ import annotations
 
 from collections import deque
@@ -15,7 +15,7 @@ from .token_usage import TokenUsage
 from .pose_render import render_pose
 from .drivers.arm_position import frame_stream, read_frames
 
-TOOLS = ('monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait',
+TOOLS = ('monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait', 'detect_drops',
          'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish')
 POSE_FLAGS = ('include_arm_state', 'include_arm_render')
 VIEW_FIELDS = ('cameras', 'event_id', 'offset_s', 'lookback_s')
@@ -80,7 +80,7 @@ def prompt(text):
 
 
 class Task:
-    """Observers publish evidence only. The foreground agent owns all decisions."""
+    """Only the independent drop detector may request a pause without the agent."""
 
     def __init__(self, config, frames, poses=None, *, monitor_tokens=None):
         self.poses = poses
@@ -106,6 +106,7 @@ class Task:
         self.wake_attention = True
         self.observer_errors = {}
         self.analysis = threading.Lock()
+        self.drops = None
 
     def _check(self):
         if self.cancel.is_set():
@@ -131,6 +132,7 @@ class Task:
             if LEVELS.index(level) >= (2 if self.wake_attention else 3):
                 self.pending[(kind, detail.get('side'))] = event
                 self.cv.notify_all()
+            return event
 
     def _cameras(self, args):
         value = args.get('cameras', 'head')
@@ -199,7 +201,8 @@ class Task:
         self.last_change.clear()
         self.telemetry.clear()
         self.observer_errors.clear()
-        self.pending = {k: v for k, v in self.pending.items() if k[0] == 'wam_ended'}
+        self.pending = {k: v for k, v in self.pending.items()
+                        if k[0] in ('wam_ended', 'object_dropped', 'drop_detector_unavailable')}
         self.cv.notify_all()
 
     def _current(self, revision):
@@ -323,7 +326,8 @@ class Task:
             self.finish = threading.Event()
             self.operation = dict(state='running', task_id=self.id, operation_id=secrets.token_hex(10),
                                   completed_chunks=0, max_chunks=budget, task_success='unknown')
-            self.pending = {k: e for k, e in self.pending.items() if k[0] == 'observer_unavailable'}
+            self.pending = {k: e for k, e in self.pending.items()
+                            if k[0] in ('observer_unavailable', 'object_dropped', 'drop_detector_unavailable')}
             self.last_change.clear()
             self.progress_at = time.monotonic()
             self.head_since = self.progress_at
@@ -381,7 +385,7 @@ class Task:
             self._check()
             if self._active() or 'operation_id' in args:
                 self._operation(args.get('operation_id'))
-            elif not self.policy:
+            elif not self.policy and not self.drops:
                 raise HttpError(409, '当前没有活动监控或指定的 WAM')
             while True:
                 self._check()
@@ -395,7 +399,7 @@ class Task:
                 if self.pending:
                     reason = 'event'
                     break
-                if not self.policy and not self._active():
+                if not self.policy and not self._active() and not self.drops:
                     raise HttpError(409, '监控已停止')
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -409,6 +413,7 @@ class Task:
     def status(self, limit=6):
         with self.cv:
             return dict(task_id=self.id, monitor=self.policy, observer_errors=dict(self.observer_errors),
+                        **({'drop_detection': self.drops.status()} if self.drops else {}),
                         operation=self.operation.copy() if self.operation else None,
                         grippers=dict(self.telemetry), recent=list(self.events)[-limit:] if limit else [])
 
@@ -543,6 +548,11 @@ class Task:
 
     def query(self, tool, args, gone):
         self._check()
+        if tool == 'detect_drops':
+            fields(args, 'event_id')
+            if not self.drops:
+                raise HttpError(409, '未启用第三人称掉落检测')
+            return self.drops.review(args)
         if tool == 'monitor_manage':
             return self.manage(args)
         if tool == 'monitor_wait':
@@ -566,6 +576,7 @@ class Task:
                         camera_history_s=observation.HISTORY_S, lookback_ranges=self.frames.ranges(),
                         wait_head_history=dict(max_frames=3, window_s=observation.WAIT_WINDOW_S),
                         triggers=['interval', 'gripper', 'no_progress', 'visual', 'wam_ended']
+                                 + (['object_dropped', 'drop_detector_unavailable'] if self.drops else [])
                                  + (['right_arm_retracted', 'right_arm_retracted_down'] if self.poses is not None else []),
                         finish='script_stop' if self.config['wam']['adapter'] == 'veomni-script' else 'web_stop',
                         levels=LEVELS)

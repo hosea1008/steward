@@ -11,7 +11,7 @@ import { promisify } from 'node:util'
 import { launchProfile } from './profile-test.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
-const toolNames = ['set_alarm_light', 'query_locations', 'query_materials', 'arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_lift_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'run_composite_skill', 'skill', 'wam_operate', 'monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait', 'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish'].sort()
+const toolNames = ['detect_drops', 'set_alarm_light', 'query_locations', 'query_materials', 'arms_zero', 'body_stop', 'clear_motion_fault', 'control_gripper', 'ego_state', 'get_lift_state', 'get_navigation_state', 'lift_move', 'list_arms_positions', 'load_arms_position', 'move_for_duration', 'navigate_to_pose', 'record_arms_position', 'run_composite_skill', 'skill', 'wam_operate', 'monitor_capabilities', 'monitor_manage', 'monitor_status', 'monitor_wait', 'observe_robot', 'analyze_scene', 'wam_start', 'wam_status', 'wam_finish'].sort()
 const jpeg = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAgACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ/AAAAAAAB//9k='
 // Two legal JPEG comment segments approximate the deployed camera size without storing photos.
 function cameraFrame(batch) {
@@ -52,6 +52,8 @@ test('console native calls carry tool descriptions and the saved context on ever
       const frame = body.tool === 'monitor_wait' ? cameraFrame(++waits) : jpeg
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(req.url === '/state' ? { mode: 'fake', map_name: 'fixture-map', fault_id: 'fixture-fault', fault: {error: 'fixture failure'} }
+        : body.tool === 'detect_drops' ? {event_id: 7, frames: Array.from({length: 5}, (_, i) =>
+          ({camera: 'third', kind: 'drop_history', camera_frame: i * 3, jpeg}))}
         : body.tool === 'monitor_wait' ? {events: waits === 3
             ? [{kind: 'right_arm_retracted', level: 'DECISION_REQUIRED', forward_mm: 177, elevation_deg: 38}]
             : [], frames: [
@@ -86,13 +88,13 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.deepEqual(request.tools.map(t => t.function.name).sort(), toolNames)
       const step = modelRequests.length
       const providers = name => request.tools.find(t => t.function.name === name).function.parameters.properties.provider.enum
-      const vision = step === 36 ? ['local', 'deepseek'] : ['deepseek']
+      const vision = step === 37 ? ['local', 'deepseek'] : ['deepseek']
       assert.deepEqual(providers('analyze_scene'), vision)
       assert.deepEqual(providers('monitor_manage'), ['events', ...vision])
       modelRequestTimes.push(Date.now())
       modelRequests.push(request)
-      assert.ok(step <= 36)
-      const effort = step < 15 ? 'low' : step < 17 ? undefined : step < 36 ? 'max' : 'high'
+      assert.ok(step <= 37)
+      const effort = step < 15 ? 'low' : step < 17 ? undefined : step < 37 ? 'max' : 'high'
       assert.equal(request.thinking.type, effort ? 'enabled' : 'disabled')
       assert.equal(request.reasoning_effort, effort)
       const currentUser = request.messages.filter(m => m.role === 'user' && typeof m.content === 'string'
@@ -107,6 +109,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       const system = request.messages.filter(m => ['system', 'developer'].includes(m.role)).map(m => m.content).join('\n')
       assert.doesNotMatch(system, /run_code|编写可复用/)
       assert.match(system, /第三人称相机 third.*机位仅在本会话内固定/)
+      assert.match(system, /object_dropped.*detect_drops/)
       assert.match(system, /不例行追问现场安全/)
       assert.match(system, /执行中不询问/)
       assert.match(system, /操作员下达指令后不会再回复/)
@@ -196,6 +199,12 @@ test('console native calls carry tool descriptions and the saved context on ever
       calls[34] = { name: 'run_composite_skill', arguments: {name: 'move_to_target', x: 2, y: -1, heading_deg: 75, height_mm: 250} }
       if (step === 33) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /A01.*heading_deg.*height_mm/)
       if (step === 34) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /库位11.*heading_deg.*height_mm/)
+      calls[35] = { name: 'detect_drops', arguments: {event_id: 7} }
+      if (step === 36) {
+        const review = JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1))
+        assert.match(review, /event_id.*7.*drop_history.*camera_frame.*12/)
+        assert.ok((JSON.stringify(request.messages).match(/data:image\/jpeg;base64,/g) ?? []).length >= 5)
+      }
       if (step === 35) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /move_to_target/)
       if (step === 32) assert.match(JSON.stringify(request.messages.filter(m => m.role === 'tool').at(-1)), /release_verified/)
       if (step === 31) {
@@ -274,8 +283,8 @@ test('console native calls carry tool descriptions and the saved context on ever
     'http://127.0.0.1:' + runtime.address().port, 'http://127.0.0.1:' + gateway.address().port,
   ], { env: { ...env, PYTHONPATH: join(root, 'src') }, timeout: 75000 }).catch(error => { throw failure || error })
   if (failure) throw failure
-  assert.equal(modelRequests.length, 37)
-  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'monitor_wait', 'monitor_wait', 'wam_finish', 'observe_robot', 'wam_status', 'observe_robot', '/lift-state', '/lift-state', '/lift-state', 'run_composite_skill', '/query-materials', '/query-locations', 'run_composite_skill'])
+  assert.equal(modelRequests.length, 38)
+  assert.deepEqual(requests.map(r => r.tool || r.path), ['/state', '/navigation-state', '/clear-fault', 'navigate_to_pose', 'lift_move', 'wam_operate', 'arms_zero', 'move_for_duration', '/record-arms-position', '/list-arms-positions', 'load_arms_position', 'control_gripper', 'monitor_capabilities', 'monitor_manage', 'wam_start', 'monitor_wait', 'monitor_wait', 'monitor_wait', 'wam_finish', 'observe_robot', 'wam_status', 'observe_robot', '/lift-state', '/lift-state', '/lift-state', 'run_composite_skill', '/query-materials', '/query-locations', 'run_composite_skill', 'detect_drops'])
   const transcript = JSON.parse(stdout)
   let received = 0
   for (const [turn, count] of [[transcript.first, 15], [transcript.second, 2]]) {
@@ -291,7 +300,7 @@ test('console native calls carry tool descriptions and the saved context on ever
   }
   assert.equal(transcript.first.agents.robot.sessionId, transcript.second.agents.robot.sessionId)
   assert.notEqual(transcript.second.agents.robot.sessionId, transcript.third.agents.robot.sessionId)
-  const snapshot = { thinkingByTurn: [0, 15, 17, 36].map(i => modelRequests[i].reasoning_effort || 'off'),
+  const snapshot = { thinkingByTurn: [0, 15, 17, 37].map(i => modelRequests[i].reasoning_effort || 'off'),
     automaticLights: modelRequests[0].messages.filter(m => ['system', 'developer'].includes(m.role))
       .map(m => m.content).join('\n').match(/控制台自动管理空闲绿灯常亮[^。]+。/)?.[0],
     recordedInferences: [transcript.first.inferences.length, transcript.second.inferences.length],

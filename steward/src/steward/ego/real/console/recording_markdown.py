@@ -107,6 +107,7 @@ def _tokens(record):
 _VISION_TOOLS = {
     'monitor_wait': ('`monitor_wait`', '主 Agent'),
     'observe_robot': ('`observe_robot`', '主 Agent'),
+    'detect_drops': ('`detect_drops`', '主 Agent'),
     'deepseek': ('`analyze_scene`（DeepSeek）', '监控 Agent'),
     'local': ('`analyze_scene`（本地模型）', '监控 Agent'),
     'unknown': ('`analyze_scene`（未指定服务）', '监控 Agent'),
@@ -120,7 +121,7 @@ def _vision_counts(record):
     overall, per_operation = {}, [{} for _ in operations]
     for message in record['messages']:
         tool = message.get('tool')
-        if tool not in ('monitor_wait', 'observe_robot', 'analyze_scene'):
+        if tool not in ('monitor_wait', 'observe_robot', 'detect_drops', 'analyze_scene'):
             continue
         args = message['input'] if isinstance(message.get('input'), dict) else {}
         if tool == 'analyze_scene':
@@ -137,6 +138,8 @@ def _vision_counts(record):
 
         # A terminal monitor_wait may be issued after its WAM worker has stopped.
         operation_id = args.get('operation_id')
+        if tool == 'detect_drops' and isinstance(result, dict):
+            operation_id = result.get('operation_id')
         if operation_id:
             index = by_id.get(operation_id) if isinstance(operation_id, str) else None
         else:

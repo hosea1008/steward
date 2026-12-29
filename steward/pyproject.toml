@@ -13,7 +13,7 @@ dependencies = [
 
 [project.optional-dependencies]
 providers = ["requests>=2.31"]
-real = ["websocket-client>=1.8,<2", "PyYAML>=6,<7", "av>=14,<17"]
+real = ["websocket-client>=1.8,<2", "PyYAML>=6,<7", "av>=14,<17", "opencv-python-headless>=4.10,<5"]
 
 [project.scripts]
 steward = "steward.cli:main"

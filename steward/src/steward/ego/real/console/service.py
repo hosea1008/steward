@@ -28,6 +28,7 @@ class Console:
         self.configs = configs
         self.wam_servers = {}
         self.wam_nonce = None
+        self.buzzer_nonce = None
         self.agent_factory = agent_factory
         self.agent = None
         self.lock = threading.RLock()
@@ -113,6 +114,7 @@ class Console:
                     self.agent = self.agent_factory(config, self.emit)
                     light = getattr(getattr(self.agent, 'motion', None), 'alarm_light', None)
                     if light:
+                        self.buzzer_nonce = secrets.token_urlsafe(24)
                         status, detail = light.status
                         self.devices.append(dict(id='alarm_light', name='虹明串口报警灯', address=light.port,
                                                  status=status, detail=detail))
@@ -214,7 +216,15 @@ class Console:
                 last_sample = recorder.last_third_sample if recorder else 0.
             if task is not None and started - last_sample > .5:
                 try:
-                    jpeg = self._snapshot(camera, self.config['request_timeout_s'])
+                    watch = getattr(task, 'drops', None)
+                    if watch:
+                        headers = {}
+                        jpeg = self._snapshot(camera, self.config['request_timeout_s'], headers)
+                        seq = headers.get('frame_id')
+                        if seq and seq.isdecimal():
+                            watch.offer(jpeg, int(seq), started)
+                    else:
+                        jpeg = self._snapshot(camera, self.config['request_timeout_s'])
                     with motion.lock:
                         if motion.task is task and not self.cancel.is_set():
                             agent.frames.received('third', jpeg, requested_at=started)
@@ -281,8 +291,9 @@ class Console:
                       runtime if runtime else {'error': runtime_error})
 
     @staticmethod
-    def _snapshot(camera, timeout):
-        data, media = fetch(camera['snapshot_url'], timeout)
+    def _snapshot(camera, timeout, headers=None):
+        options = {'headers': headers} if headers is not None else {}
+        data, media = fetch(camera['snapshot_url'], timeout, **options)
         if media != 'image/jpeg' or not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9'):
             raise ValueError('快照接口未返回完整 JPEG 图像')
         return data
@@ -353,7 +364,10 @@ class Console:
                     cameras.append({**camera, 'live': live, 'received_at': frame[2] if frame else None,
                                     'age_s': round(now-frame[1], 2) if frame else None})
             agent = self.agent
+            light = getattr(getattr(agent, 'motion', None), 'alarm_light', None)
             snapshot = dict(
+                buzzer_enabled=bool(light and light.buzzer_enabled),
+                buzzer_nonce=self.buzzer_nonce if self.phase == 'connected' else None,
                 phase=self.phase, generation=self.generation, config=self.config,
                 enable_nonce=self.enable_nonce if self.phase == 'connected' else None,
                 wam_nonce=self.wam_nonce if self.phase == 'connected' else None,
@@ -376,6 +390,28 @@ class Console:
             yield
         finally:
             self.lifecycle.release()
+
+    def set_buzzer(self, generation, nonce, enabled):
+        """Apply a console-only preference without holding up the task stop handler."""
+        with self.lock:
+            if (self.phase != 'connected' or self.generation != generation or not self.buzzer_nonce
+                    or not secrets.compare_digest(self.buzzer_nonce, nonce)):
+                raise HttpError(409, '蜂鸣器开关状态已变化，请刷新页面')
+            light = self.agent.motion.alarm_light
+            self.buzzer_nonce = None
+            pending = light.set_buzzer(enabled)
+        try:
+            result = pending.result(timeout=3)
+            if result['state'] != 'succeeded':
+                raise HttpError(503, result['error'])
+            self.emit('INFO', 'alarm_light', '已允许蜂鸣器报警' if enabled else '已关闭蜂鸣器，告警仅红闪')
+            return dict(enabled=enabled)
+        except TimeoutError as exc:
+            raise HttpError(504, '蜂鸣器切换超时，请检查开关与实际灯声状态') from exc
+        finally:
+            with self.lock:
+                if self.phase == 'connected' and generation == self.generation:
+                    self.buzzer_nonce = secrets.token_urlsafe(24)
 
     def control_wam(self, generation, nonce, action):
         """Pin the current deployment and reject overlapping tasks or repeated button clicks."""
@@ -546,6 +582,7 @@ class Console:
             self.camera_health.clear()
             self.devices.clear()
             self.wam_nonce = None
+            self.buzzer_nonce = None
             self.runtime = None
             self.runtime_error = None
             self.phase = 'idle'

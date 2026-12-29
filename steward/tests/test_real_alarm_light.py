@@ -7,6 +7,8 @@ import time
 import pytest
 
 from steward.ego.real.console.chat import ConsoleAgent
+from steward.ego.real.console.server import make_server
+from steward.ego.real.console.service import Console
 from steward.ego.real.console.config import DEFAULT_CONFIG_DIR, load_configs, validate
 from steward.ego.real.drivers import alarm_light, arm_restore
 from steward.net import HttpError, call
@@ -16,6 +18,7 @@ OFF = bytes.fromhex('A0 00 00 A0')
 GREEN = bytes.fromhex('A0 02 01 A3')
 GREEN_FLASH = bytes.fromhex('A0 02 02 A4')
 YELLOW = bytes.fromhex('A0 01 02 A3')
+RED_FLASH = bytes.fromhex('A0 03 02 A5')
 RED_BUZZER = bytes.fromhex('A0 07 02 A9')
 
 
@@ -24,6 +27,7 @@ def fixture():
     master, slave = os.openpty()
     cfg = load_configs(DEFAULT_CONFIG_DIR)['agilex-cobot-magic']
     cfg.pop('arm_pose')
+    cfg['third_camera'].pop('drop_detection', None)
     cfg['alarm_light']['port'] = os.ttyname(slave)
     try:
         yield master, cfg
@@ -63,7 +67,7 @@ def test_agent_attention_is_explicit_timed_and_independent_of_faults(fixture, tm
         result = send(mode='attention', reason='需人工移除障碍物')
         assert result == dict(state='succeeded', mode='attention', duration_s=6, physical_result='unconfirmed')
         frame(master, OFF)
-        alarm = frame(master, RED_BUZZER)
+        alarm = frame(master, RED_FLASH)
         assert send(mode='attention', reason='重复')['state'] == 'failed'
         assert send(mode='idle')['state'] == 'failed'
         motion.stop()
@@ -84,6 +88,7 @@ def test_operator_presets_write_documented_frames_without_intervention_reason(fi
         frame(master, OFF)
         frame(master, GREEN)
         motion.begin()
+        motion.alarm_light.set_buzzer(True).result(2)
         for mode, raw in [
             ('red_flash', 'A0 03 02 A5'), ('buzzer', 'A0 04 02 A6'), ('red_flash_buzzer', 'A0 07 02 A9'),
             ('off', 'A0 00 00 A0'), ('red', 'A0 03 01 A4'), ('red_buzzer', 'A0 07 01 A8'),
@@ -266,6 +271,7 @@ def test_pending_command_cancellation_and_disconnect_silence_alarm(fixture):
     try:
         frame(master, OFF)
         frame(master, GREEN)
+        light.set_buzzer(True).result(2)
         assert light.request('attention', lambda: True).result(2)['state'] == 'cancelled'
         assert not select.select([master], [], [], .2)[0]
         assert light.request('attention', lambda: False).result(2)['state'] == 'succeeded'
@@ -275,3 +281,72 @@ def test_pending_command_cancellation_and_disconnect_silence_alarm(fixture):
         light.close()
     frame(master, OFF)
     assert not light._worker.is_alive()
+
+
+def test_all_audible_modes_default_to_red_flash_with_original_result(fixture, monkeypatch):
+    master, cfg = fixture
+    monkeypatch.setattr(alarm_light, 'GAP_S', .005)
+    light = alarm_light.AlarmLight(cfg, lambda *_: None)
+    try:
+        frame(master, OFF)
+        frame(master, GREEN)
+        assert not light.buzzer_enabled
+        for mode in ('buzzer', 'buzzer_on', 'green_buzzer', 'green_flash_buzzer', 'yellow_buzzer',
+                     'yellow_flash_buzzer', 'red_buzzer', 'red_flash_buzzer', 'attention'):
+            result = light.request(mode, lambda: False).result(2)
+            assert result == dict(state='succeeded', mode=mode, duration_s=6, physical_result='unconfirmed')
+            frame(master, OFF)
+            frame(master, RED_FLASH)
+            assert '红灯闪烁' in light.status[1] and '蜂鸣' not in light.status[1]
+    finally:
+        light.close()
+
+
+def test_console_gate_mutes_active_alert_and_never_replays_it(fixture, tmp_path, monkeypatch):
+    master, cfg = fixture
+    monkeypatch.setattr(alarm_light, 'SIGNAL_S', 1.6)
+    console = Console({cfg['id']: cfg})
+    agent = ConsoleAgent(cfg, console.emit, tmp_path, tmp_path/'missing.env')
+    console.agent, console.phase, console.config, console.buzzer_nonce = agent, 'connected', cfg, 'once'
+    server = make_server(console, 0, '127.0.0.1').start()
+
+    def state():
+        return call('GET', server.url+'/api/state')
+
+    def send(**body):
+        return call('POST', server.url+'/api/alarm-light/buzzer', body)
+
+    try:
+        light = agent.motion.alarm_light
+        frame(master, OFF)
+        frame(master, GREEN)
+        assert state()['buzzer_enabled'] is False
+        assert 'buzzer_enabled' not in agent.motion.state()
+        first = dict(enabled=True, generation=0, nonce='once')
+        for invalid in (dict(first, generation=1), dict(first, enabled=1), dict(first, extra=True)):
+            with pytest.raises(HttpError):
+                send(**invalid)
+        assert send(**first) == {'enabled': True}
+        with pytest.raises(HttpError):
+            send(**first)
+        assert state()['buzzer_enabled'] and not select.select([master], [], [], .15)[0]
+        light.request('attention', lambda: False).result(2)
+        frame(master, OFF)
+        start = frame(master, RED_BUZZER)
+        time.sleep(.5)
+        send(generation=0, nonce=state()['buzzer_nonce'], enabled=False)
+        frame(master, OFF)
+        frame(master, RED_FLASH)
+        assert not state()['buzzer_enabled']
+        send(generation=0, nonce=state()['buzzer_nonce'], enabled=True)
+        assert 1.45 <= frame(master, OFF) - start < 2.1
+        frame(master, GREEN)
+    finally:
+        server.stop()
+        console.close()
+    frame(master, OFF)
+    new_light = alarm_light.AlarmLight(cfg, lambda *_: None)
+    try:
+        assert not new_light.buzzer_enabled
+    finally:
+        new_light.close()

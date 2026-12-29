@@ -38,6 +38,10 @@ def _positive(value, name):
     return value
 
 
+class LiftInterrupted(LiftError):
+    """A cooperative stop, distinct from a drive or communication failure."""
+
+
 class LiftController:
     """直接通过 Modbus RTU 操作 850Pro；构造函数只连接和读取，不运动。"""
 
@@ -173,18 +177,18 @@ class LiftController:
                     down_limit=not bool(limits[0]), up_limit=not bool(limits[1]))
 
     def _check(self, state):
-        if self._cancel.is_set() or self._external_cancelled():
-            raise LiftError('运动已停止')
         if state['fault_bits'] or state['current'] > 17:
             raise LiftError('电机故障或过流：{}'.format(state))
         if state['down_limit'] and state['up_limit']:
             raise LiftError('上下限位同时触发，请检查限位接线')
+        if self._cancel.is_set() or self._external_cancelled():
+            raise LiftInterrupted('运动已停止')
 
     def _command(self, callback):
         # 与 stop() 共用锁，避免停止后又下发一条运动命令。
         with self._io_lock:
             if self._cancel.is_set() or self._external_cancelled():
-                raise LiftError('运动已停止')
+                raise LiftInterrupted('运动已停止')
             callback()
 
     def _configure(self, speed_raw):

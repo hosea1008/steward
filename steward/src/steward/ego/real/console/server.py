@@ -27,6 +27,13 @@ def make_server(console: Console, port: int = 8400, host: str = '0.0.0.0') -> Js
         return Binary(console.frame(query.get('id', ''), number(query, 'generation')),
                       'image/jpeg', {'Cache-Control': 'no-store'})
 
+    def buzzer(query, body):
+        if (not isinstance(body, dict) or body.keys() != {'generation', 'nonce', 'enabled'}
+                or type(body['generation']) is not int or type(body['enabled']) is not bool
+                or not isinstance(body['nonce'], str) or not body['nonce'].isascii()):
+            raise HttpError(400, '蜂鸣器开关需要当前连接标识和布尔值')
+        return console.set_buzzer(body['generation'], body['nonce'], body['enabled'])
+
     def control_wam(query, body):
         if (not isinstance(body, dict) or body.keys() != {'generation', 'nonce', 'action'}
                 or type(body['generation']) is not int or not isinstance(body['nonce'], str)
@@ -96,6 +103,7 @@ def make_server(console: Console, port: int = 8400, host: str = '0.0.0.0') -> Js
         ('GET', '/api/camera/frame'): frame,
         ('POST', '/api/arms/enable'): enable_arms,
         ('POST', '/api/wam/server'): control_wam,
+        ('POST', '/api/alarm-light/buzzer'): buzzer,
         ('POST', '/api/chat'): chat,
         ('POST', '/api/chat/heartbeat'): lambda q, b: heartbeat(b),
         ('POST', '/api/chat/leave'): lambda q, b: heartbeat(b, True),

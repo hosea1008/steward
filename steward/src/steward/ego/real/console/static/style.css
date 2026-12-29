@@ -306,6 +306,43 @@ main {
   color:var(--muted);
   overflow-wrap:anywhere;
 }
+.buzzer-switch {
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  margin-top:6px;
+  padding:3px 0;
+  border:0;
+  background:transparent;
+  font-size:12px;
+}
+.switch-status {
+  color:var(--muted);
+}
+.switch-track {
+  width:28px;
+  height:16px;
+  border-radius:9px;
+  padding:2px;
+  background:#495360;
+}
+.switch-track::before {
+  content:"";
+  display:block;
+  width:12px;
+  height:12px;
+  border-radius:50%;
+  background:#fff;
+}
+.buzzer-switch[aria-checked="true"] .switch-track {
+  background:var(--gt);
+}
+.buzzer-switch[aria-checked="true"] .switch-track::before {
+  transform:translateX(12px);
+}
+.buzzer-switch[aria-checked="true"] .switch-status {
+  color:var(--gt);
+}
 .wam-controls {
   display:flex;
   gap:6px;

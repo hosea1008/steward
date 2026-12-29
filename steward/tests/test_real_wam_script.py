@@ -83,11 +83,16 @@ def test_incomplete_or_failed_script_is_not_success(deployment, mode, tmp_path):
     assert 'client.log' in result['error']
 
 
-@pytest.mark.parametrize('intent', ['finish', 'operator', 'disconnect', 'ignore'])
+@pytest.mark.parametrize('intent', ['finish', 'operator', 'disconnect', 'ignore', 'drop'])
 def test_script_stop_targets_only_launched_pid_and_waits_for_exit(deployment, tmp_path, intent):
     motion = Motion(deployment, lambda *_: None)
+    motion.drop_enabled = intent == 'drop'
     try:
         motion.begin()
+        watch = motion.task.drops
+        if watch:
+            watch.ready = True
+            watch.last = time.monotonic()
         assert motion.monitor('monitor_capabilities', {})['finish'] == 'script_stop'
         op = motion.monitor('wam_start', dict(prompt='ignore' if intent == 'ignore' else 'wait', max_chunks=32))
         ref = dict(operation_id=op['operation_id'])
@@ -95,7 +100,9 @@ def test_script_stop_targets_only_launched_pid_and_waits_for_exit(deployment, tm
         while motion.monitor('wam_status', ref)['completed_chunks'] != 1:
             assert time.monotonic() < deadline, motion.last_result
             time.sleep(.02)
-        if intent in ('finish', 'ignore'):
+        if watch:
+            watch.detected(('track', 45, 50), [(time.monotonic(), 7, None)])
+        elif intent in ('finish', 'ignore'):
             motion.monitor('wam_finish', ref)
         else:
             motion.stop(operator=intent == 'operator')
@@ -105,7 +112,10 @@ def test_script_stop_targets_only_launched_pid_and_waits_for_exit(deployment, tm
         assert int((tmp_path/'signal').read_text()) == 15
         with pytest.raises(ProcessLookupError):
             os.kill(int((tmp_path/'bash-pid').read_text()), 0)
-        if intent == 'finish':
+        if watch:
+            assert result['state'] == 'paused' and result['finish_reason'] == 'object_dropped'
+            assert not motion.fault_id and result['report']['exit_code'] == 130
+        elif intent == 'finish':
             assert result['state'] == 'succeeded' and result['finish_reason'] == 'script_finish'
             assert not motion.fault_id and result['report']['exit_code'] == 130
         else:

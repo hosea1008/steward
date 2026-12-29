@@ -194,3 +194,28 @@ def test_server_error_is_not_ignored(fake):
         assert result['state']=='failed' and 'rejected' in result['error']
         assert result['stop']['write_acknowledged'] and socket.closed
     finally:m.close()
+
+
+def test_drop_interrupt_survives_virtual_joystick_error_wrapping(fake):
+    from steward.ego.real.drop_detection import DropWatch
+    import time
+
+    clock, socket = fake
+    m = runtime()
+    m.begin()
+    try:
+        watch = m.task.drops = DropWatch(m.task, m.emit, None)
+        watch.ready = True
+        watch.last = time.monotonic()
+
+        def peer_gone():
+            if clock.now >= .15 and not watch.interrupt.is_set():
+                watch.detected(('track', 10, 15), [(time.monotonic(), 1, None)])
+            return False
+
+        result = m.execute('move_for_duration', args(direction='backward', duration_s=2.5), peer_gone)
+        assert result['state'] == 'paused' and not m.fault_id
+        assert result['stop']['write_acknowledged'] and not result['stop']['physical_stop_confirmed']
+        assert socket.messages[-1][1]['msg']['linear']['x'] == 0 and socket.closed
+    finally:
+        m.close()

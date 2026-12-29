@@ -80,7 +80,11 @@ def execute(request):
     try:
         log = directory / 'client.log'
         with log.open('wb') as output, log.open('rb') as stream, (directory / 'events.jsonl').open('a') as events:
-            if intent():
+            initial = intent()
+            if initial == 'script_finish':
+                return dict(state='failed', interrupted=True, not_started=True, execution_complete=False,
+                            error='WAM 已收到结束请求，未启动客户端', stop=stop, report=report, task_success='unknown')
+            if initial:
                 raise InterruptedError('WAM 已取消，未启动客户端')
             client = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
             try:

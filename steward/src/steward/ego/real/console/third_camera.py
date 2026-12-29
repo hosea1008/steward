@@ -67,6 +67,10 @@ class ThirdCamera:
                             raise ValueError('RTSP 视频包损坏')
                         decoded = packet.decode()
                         if decoded:
+                            watch = getattr(task, 'drops', None)
+                            if watch:
+                                for frame in decoded:
+                                    watch.offer(frame, camera_sequence(frame), now)
                             with self.lock:
                                 self.latest = (task, decoded[-1], now) if task is not None else None
                         if turn is not None and turn.rtsp is not None:

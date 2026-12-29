@@ -18,9 +18,10 @@ from .token_usage import TokenUsage
 from .lift_origin import LiftOrigin
 from .drivers import arm_position, arm_restore, arm_zero, materials
 from .drivers.alarm_light import TOOL_MODES
+from .drop_detection import DropWatch, PauseSignal, pause_result
 from .drivers.navigation import (Navigation, NavigationError, LINEAR_SPEED_M_S, ANGULAR_SPEED_RAD_S,
                                  MAX_LINEAR_SPEED_M_S, MAX_ANGULAR_SPEED_RAD_S)
-from .drivers.lift import LiftController, LiftError
+from .drivers.lift import LiftController, LiftError, LiftInterrupted
 from .drivers.lateral import LateralShift
 from .drivers.manipulation import ArmWorker, resolve as resolve_manipulation
 from .drivers.timed_move import TimedMove, TimedMoveError, DEFAULT_SPEED, MAX_SPEED, resolve as resolve_timed_move
@@ -86,6 +87,7 @@ class Motion:
         self.wam_recorder = None
         self.wam_server_status = None
         self.alarm_light = None
+        self.drop_enabled = False
         self.attention_requested = False
         self.reading_lift = False
         self.lift_origin = LiftOrigin(config, lift_origin_dir, emit)
@@ -141,7 +143,13 @@ class Motion:
     def _request(self, body, action):
         if not isinstance(body, dict) or not isinstance(body.get('token'), str) or not secrets.compare_digest(body['token'], self.token):
             raise HttpError(403, '无效的真机连接凭据')
-        return action()
+        task = self.task
+        result = action()
+        if task and task.drops and isinstance(result, dict):
+            status = task.drops.status()
+            if status['review_event_id'] or status['error']:
+                result = dict(result, drop_detection=status)
+        return result
 
     def state(self):
         """Read cached execution state and deployment metadata without touching actuators."""
@@ -160,7 +168,8 @@ class Motion:
                                'lift_rpm': LiftController.DEFAULT_SPEED_RPM,
                                'max_lift_rpm': LiftController.MAX_SPEED_RPM, 'lift_height_mm': [0, 750]},
                     'monitoring': self.task.status() if self.task else None,
-                    'tools': [*monitoring.TOOLS, *(['set_alarm_light'] if self.alarm_light else []),
+                    'tools': [*(k for k in monitoring.TOOLS if k != 'detect_drops' or self.drop_enabled),
+                              *(['set_alarm_light'] if self.alarm_light else []),
                               composite.TOOL, 'query_materials', 'query_locations', 'navigate_to_pose', 'lift_move', 'get_lift_state', 'clear_motion_fault', 'get_navigation_state', 'wam_operate', 'arms_zero', 'control_gripper', 'record_arms_position', 'list_arms_positions', 'load_arms_position', 'move_for_duration'],
                     'lift_origin': self.lift_origin.snapshot(),
                     'lift_home': 'explicit only; use lift_origin for this boot unless the motor separately lost power'}
@@ -452,6 +461,9 @@ class Motion:
             if self.task:
                 raise HttpError(409, '上一个任务尚未结束')
             self.task = monitoring.Task(self.config, self.frames, self.poses, monitor_tokens=self.monitor_tokens)
+            if self.drop_enabled:
+                self.task.drops = DropWatch(self.task, self.emit, self.alarm_light)
+                self.task.drops.start()
             self.attention_requested = False
             self.composites = composites or {}
             self.accepting = True
@@ -460,23 +472,28 @@ class Motion:
 
     def monitor(self, tool, args, peer_gone=lambda: False):
         """Pin a tool request to its originating task, including pending vision requests."""
+        if tool == 'wam_start':
+            params = validate_arguments('wam_operate', args)
+            owner = self._require_camera()
         with self.lock:
             task = self.task
             if not task or not self.accepting or self.closed or peer_gone():
                 raise HttpError(409, '任务已关闭')
             if tool == 'wam_start':
-                params = validate_arguments('wam_operate', args)
-                self._reserve('wam_start', params)
-                try:
-                    op = task.start(params['max_chunks'])
-                    threading.Thread(target=self._drive, args=('wam_operate', params, None, lambda: False, task),
-                                     name='real-wam', daemon=True).start()
-                except Exception as exc:
-                    self.active = None
-                    self.done.set()
-                    if task.operation:
-                        task.ended(dict(state='failed', error=str(exc)))
-                    raise
+                if task is not owner:
+                    raise HttpError(409, '所属任务已结束')
+                with task.cv:
+                    self._reserve('wam_start', params)
+                    try:
+                        op = task.start(params['max_chunks'])
+                        threading.Thread(target=self._drive, args=('wam_operate', params, None, lambda: False, task),
+                                         kwargs={'watch': task.drops}, name='real-wam', daemon=True).start()
+                    except Exception as exc:
+                        self.active = None
+                        self.done.set()
+                        if task.operation:
+                            task.ended(dict(state='failed', error=str(exc)))
+                        raise
                 return op
             cancelled, done = threading.Event(), threading.Event()
             self.readers[cancelled] = done
@@ -501,8 +518,19 @@ class Motion:
                 self.composites, args, lambda name, follow: arm_restore.load(
                     self.config, self.positions_dir, name, follow),
                 self.config['navigation']['map'], validate_arguments)
-        self._reserve(tool, args)
-        return self._drive(tool, args, target, peer_gone)
+        owner = self._require_camera()
+        with self.lock:
+            if self.task is not owner:
+                raise HttpError(409, '所属任务已结束')
+            self._reserve(tool, args)
+        return self._drive(tool, args, target, peer_gone, watch=owner.drops if owner else None)
+
+    def _require_camera(self):
+        # Camera readers can need the runtime lock during warm-up.
+        owner = self.task
+        if owner and owner.drops:
+            owner.drops.require()
+        return owner
 
     def _reserve(self, tool, args):
         with self.lock:
@@ -518,12 +546,19 @@ class Motion:
                 status, detail = self.wam_server_status()
                 if status != 'online':
                     raise HttpError(503, detail)
+            if self.task and self.task.drops:
+                with self.task.cv:
+                    self.task.drops.admit()
             self.done.clear()
             self.active = {'tool': tool, 'arguments': args}
 
-    def _drive(self, tool, args, target, peer_gone, task=None):
+    def _drive(self, tool, args, target, peer_gone, task=None, *, watch=None):
         result = None
-        cancelled = lambda: self.cancel.is_set() or peer_gone()
+        # WAM has its own finish protocol. For other drivers combine cancellation
+        # with the operator hold path so a detected drop never requests an e-stop.
+        pause = watch.interrupt if watch and tool != 'wam_operate' else None
+        stop = PauseSignal(self.operator_stop, pause) if pause else self.operator_stop
+        cancelled = lambda: self.cancel.is_set() or peer_gone() or (pause is not None and pause.is_set())
         # One reservation spans a whole composite or background WAM operation.
         light = self.alarm_light
         recorder = self.wam_recorder if tool == 'wam_operate' else None
@@ -536,15 +571,17 @@ class Motion:
             if light:
                 light.automatic('motion_start')
             homing = tool == 'lift_move' and args['action'] == 'home'
-            if homing:
-                if cancelled():
-                    raise InterruptedError('归零已取消，未启动升降柱')
+            if homing and not cancelled():
                 self.lift_origin.invalidate()
-            if tool == composite.TOOL:
-                result = composite.run(args['name'], target, self._run_driver, cancelled, self.operator_stop,
+            if watch and watch.interrupt.is_set():
+                result = dict(state='failed', interrupted=True, not_started=True)
+            elif tool == composite.TOOL:
+                result = composite.run(args['name'], target, self._run_driver, cancelled, stop,
                                        route_factory=self._route_driver, ranger=self.config['model'] == 'agilex-cobot-magic')
+            elif tool == 'wam_operate' and watch and not task:
+                result = self._run_driver(tool, args, target, cancelled, stop, finish=watch.interrupt)
             else:
-                result = self._run_driver(tool, args, target, cancelled, self.operator_stop, task)
+                result = self._run_driver(tool, args, target, cancelled, stop, task)
             if homing and result['state'] == 'succeeded' and not cancelled():
                 warning = self.lift_origin.record_success(time.time())
                 if warning:
@@ -556,6 +593,10 @@ class Motion:
         finally:
             if light:
                 light.automatic('motion_end')
+            paused = False
+            if watch and watch.interrupt.is_set() and result and not self.cancel.is_set():
+                result = pause_result(tool, result, watch.status())
+                paused = result['state'] == 'paused'
             if recorder:
                 try:
                     recorder.wam_ended(result)
@@ -565,11 +606,12 @@ class Motion:
                 if task:
                     task.ended(result or {'state': 'failed', 'physical_result': 'unknown'})
                 self.last_result = result
-                if result is None or result['state'] != 'succeeded':
+                if result is None or (result['state'] != 'succeeded' and not paused):
                     self._latch_fault(result or {'error': '执行线程异常结束', 'physical_result': 'unknown'}, tool)
                 self.active = None
                 self.done.set()
-        self.emit('INFO' if result['state'] == 'succeeded' else 'ERROR', 'motion', '执行结果 ' + tool, result)
+        level = 'WARNING' if paused else 'INFO' if result['state'] == 'succeeded' else 'ERROR'
+        self.emit(level, 'motion', '执行结果 ' + tool, result)
         return result
 
     def _route_driver(self, sequence, cancelled):
@@ -577,7 +619,7 @@ class Motion:
         return factory(self.config['navigation'], cancelled)
 
     def _run_driver(self, tool, args, target, cancelled, operator_stop, task=None, *,
-                    on_failure=lambda: None, route=None, next_goal=None):
+                    on_failure=lambda: None, route=None, next_goal=None, finish=None):
         """Stop on failure. The composite closes a shared route after its last attempted leg."""
         driver = None
         result = None
@@ -597,6 +639,8 @@ class Motion:
             elif tool in ('wam_operate', 'arms_zero', 'load_arms_position', 'control_gripper'):
                 driver = self.arm_factory(self.config, cancelled)
                 options = dict(finish=task.finish, progress=task.progress) if task else {}
+                if finish is not None:
+                    options.update(finish=finish, progress=lambda _: None)
                 if target is not None:
                     options['target'] = target
                 result = driver.execute(tool, args, operator_stop=operator_stop, **options)
@@ -614,6 +658,11 @@ class Motion:
         except Exception as exc:
             on_failure()
             result = {'state': 'failed', 'error': str(exc), 'physical_result': 'unknown'}
+            cause = exc.__cause__ if isinstance(exc, TimedMoveError) else exc
+            if isinstance(cause, (InterruptedError, LiftInterrupted)) and cancelled():
+                result['interrupted'] = True
+                if driver is None:
+                    result['not_started'] = True
             if isinstance(exc, (LiftError, NavigationError, TimedMoveError)) and exc.feedback is not None:
                 result['feedback'] = exc.feedback
             if driver is not None:

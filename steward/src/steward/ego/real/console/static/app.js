@@ -69,12 +69,34 @@ async function controlWam(action, s) {
     if (state) drawDevices(state);
   }
 }
+let buzzerPending = false, buzzerError = '';
+async function toggleBuzzer(s) {
+  if (buzzerPending || !s.buzzer_nonce || s.phase !== 'connected') return;
+  buzzerPending = true;
+  buzzerError = '';
+  drawDevices(s);
+  try {
+    const result = await api('/api/alarm-light/buzzer', {
+      generation: s.generation, nonce: s.buzzer_nonce, enabled: !s.buzzer_enabled,
+    }, 5000);
+    if (state?.generation === s.generation && state.buzzer_nonce === s.buzzer_nonce) {
+      state.buzzer_enabled = result.enabled;
+      state.buzzer_nonce = null; // The next poll supplies a new one-time value.
+    }
+  } catch (e) {
+    if (generation === s.generation) buzzerError = e.message;
+  } finally {
+    buzzerPending = false;
+    if (state) drawDevices(state);
+  }
+}
 function drawDevices(s) {
   const rows = [...s.devices];
   if (!rows.length && selected()) for (const arm of selected().arms) rows.push({...arm, address: arm.device, status: 'unknown', detail: t('loadFirst')});
   const disabled = Boolean(busy || wamAction || !s.wam_nonce || s.wam_nonce === consumedWamNonce ||
     s.agent?.busy || s.agent?.motion?.active || s.enabling_arms || s.phase !== 'connected');
-  const signature = JSON.stringify([rows, s.generation, s.wam_nonce, disabled, wamAction, wamError]);
+  const signature = JSON.stringify([rows, s.generation, s.wam_nonce, disabled, wamAction, wamError,
+    s.buzzer_enabled, s.buzzer_nonce, buzzerPending, buzzerError]);
   if ($('devices').dataset.signature === signature) return;
   $('devices').dataset.signature = signature;
   $('devices').replaceChildren(...rows.map(row => {
@@ -92,6 +114,20 @@ function drawDevices(s) {
       }
     }
     n.append(head, el('div', 'device-address', row.address), detail);
+    if (row.id === 'alarm_light' && typeof s.buzzer_enabled === 'boolean') {
+      const button = el('button', 'buzzer-switch');
+      button.type = 'button';
+      button.setAttribute('role', 'switch');
+      button.setAttribute('aria-label', t('buzzerLabel'));
+      button.setAttribute('aria-checked', String(s.buzzer_enabled));
+      button.disabled = buzzerPending || !s.buzzer_nonce || s.phase !== 'connected';
+      button.title = t('buzzerHint');
+      button.append(el('span', 'switch-track'), el('span', '', t('buzzerLabel')),
+        el('span', 'switch-status', t(buzzerPending ? 'buzzerSaving' : s.buzzer_enabled ? 'buzzerOn' : 'buzzerOff')));
+      button.onclick = () => toggleBuzzer(s);
+      n.append(button);
+      if (buzzerError) n.append(el('div', 'error device-detail', buzzerError));
+    }
     if (row.id === 'wam' && s.config?.wam?.adapter === 'veomni-script' && s.config.wam.server) {
       const controls = el('div', 'wam-controls');
       for (const [action, label, pending] of [['stop', 'wamServerStop', 'wamServerStopping'],
@@ -120,6 +156,7 @@ function resultSummary(result, status) {
   if (status === 'failed' && typeof result === 'string') return result.split('\n')[0];
   if (result && typeof result === 'object') {
     if (result.error) return String(result.error);
+    if (result.state === 'paused') return [t('paused'), t(result.finish_reason)].join(' · ');
     if (result.state === 'succeeded' && Number.isFinite(result.height_mm) && result.fault_bits != null) {
       return [t('liftEncoder') + ' ' + result.height_mm + ' mm', result.speed_rpm + ' RPM',
         result.origin === 'homed_this_boot' && t('liftHomed'),
@@ -344,7 +381,7 @@ function render(s) {
   const config = s.config || selected();
   if (generation !== s.generation) stopNotice = '';
   if (s.generation !== generation) {
-    wamError = '';
+    wamError = buzzerError = '';
     $('record').checked = false;
     generation = s.generation; contextBase = null; contextDirty = false; $('context-error').hidden = true;
     resetCameras(config); messageList.replaceChildren(); followMessages = true;
@@ -383,7 +420,8 @@ function eventText(event) {
 function renderMonitoring(agent) {
   const node = $('monitor'), data = agent.motion?.monitoring;
   const op = data?.operation, policy = data?.monitor;
-  node.hidden = !agent.busy || (!policy && !op);
+  const drop = data?.drop_detection;
+  node.hidden = !agent.busy || (!policy && !op && !drop?.error && !drop?.review_event_id);
   if (node.hidden) { node.open = false; return; }
   const signature = JSON.stringify(data);
   if (node.dataset.signature === signature) return;
@@ -391,6 +429,7 @@ function renderMonitoring(agent) {
   $('monitor-title').textContent = [t('monitorTitle'), op && 'WAM ' + op.completed_chunks + '/' + op.max_chunks,
     op && t(op.state), policy?.provider].filter(Boolean).join(' · ');
   const rows = [];
+  if (drop?.error || drop?.review_event_id) rows.push(el('p', 'warning', drop.error || t('dropReview') + ' #' + drop.review_event_id));
   for (const message of Object.values(data.observer_errors || {})) rows.push(el('p', 'warning', message));
   for (const e of (data.recent || []).slice(-3).reverse()) {
     rows.push(el('p', ['CRITICAL','DECISION_REQUIRED'].includes(e.level) ? 'warning' : '',
@@ -451,6 +490,9 @@ function toolPurpose(entry) {
       break;
     case 'monitor_manage':
       parts.push(t(args.action));
+      break;
+    case 'detect_drops':
+      if (Number.isInteger(args.event_id)) parts.push('#' + args.event_id);
       break;
     case 'monitor_wait':
       if (Number.isFinite(args.timeout_s)) parts.push(t('waitUpTo') + args.timeout_s + ' s');
