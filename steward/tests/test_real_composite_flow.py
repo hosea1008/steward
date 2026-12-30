@@ -28,7 +28,8 @@ def robot(tmp_path, monkeypatch):
                         reverse=threading.Event(), home=threading.Event(), started=threading.Event())
     motion.poses = SimpleNamespace(both_open=lambda: r.opened, select=lambda: dict(arms=arms),
                                    joint_motion=lambda: dict(age_ms=0, arms=arms))
-    motion.begin(catalog.composites)
+    motion.prepare_turn()
+    motion.begin_prepared(catalog.composites, raised_return_prompts=catalog.raised_return_prompts)
     motion.task._spawn = lambda *a: None
     monkeypatch.setattr(arm_restore, 'load', lambda *a: {})
     map_name = config['navigation']['map']
@@ -238,3 +239,20 @@ def test_declarations_reject_unbounded_overlap_and_missing_decisions():
                 composite_plans.parse(text.replace(source, replacement))
     finally:
         catalog.close()
+
+
+def test_large_item_rule_applies_to_individual_and_sequential_wam_calls(robot):
+    catalog = SkillCatalog()
+    try:
+        prompt, = catalog.raised_return_prompts
+    finally:
+        catalog.close()
+    m = robot.m
+    op = m.monitor('wam_start', dict(prompt=prompt, max_chunks=8))
+    assert m.task.arm_return.require_raised
+    m.monitor('wam_finish', dict(operation_id=op['operation_id']))
+    assert m.done.wait(2)
+    first = robot.run(items=[dict(ITEM, prompt=prompt), ITEM])
+    assert first['state'] == 'awaiting_review' and m.task.arm_return.require_raised
+    second = robot.choose(first)
+    assert second['state'] == 'awaiting_review' and not m.task.arm_return.require_raised

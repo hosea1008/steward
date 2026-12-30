@@ -1,0 +1,248 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2160" height="2128" viewBox="0 0 2160 2128" role="img" aria-labelledby="title desc"><title id="title">Steward 真机接入架构</title><desc id="desc">沿用 Steward 的技能加载、工具注册与 ctx.ego 服务接口。左后斜视骨架取自已录制的左臂观察采集框姿态。第三人称画面触发疑似掉落事件时，运行时请求中断当前动作，并将事件交回主 Agent 复核。</desc><defs>
+<marker id="m122D42" viewBox="0 0 10 10" markerWidth="11" markerHeight="11" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#122D42"/></marker>
+<marker id="m486174" viewBox="0 0 10 10" markerWidth="11" markerHeight="11" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#486174"/></marker>
+<marker id="m647D90" viewBox="0 0 10 10" markerWidth="11" markerHeight="11" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#647D90"/></marker>
+<marker id="m195AC0" viewBox="0 0 10 10" markerWidth="11" markerHeight="11" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#195AC0"/></marker>
+<marker id="m007266" viewBox="0 0 10 10" markerWidth="11" markerHeight="11" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#007266"/></marker>
+<marker id="m9A5206" viewBox="0 0 10 10" markerWidth="11" markerHeight="11" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#9A5206"/></marker>
+<marker id="mB23536" viewBox="0 0 10 10" markerWidth="11" markerHeight="11" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#B23536"/></marker>
+<marker id="m5D47AD" viewBox="0 0 10 10" markerWidth="11" markerHeight="11" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#5D47AD"/></marker>
+<marker id="mFFFFFF" viewBox="0 0 10 10" markerWidth="11" markerHeight="11" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#FFFFFF"/></marker>
+<marker id="m12344E" viewBox="0 0 10 10" markerWidth="11" markerHeight="11" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#12344E"/></marker>
+</defs><style>text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif}.mono{font-family:"DejaVu Sans Mono","Noto Sans Mono CJK SC",monospace}</style>
+<g id="heading">
+<rect x="0" y="0" width="2160" height="2128" rx="0" fill="#F3F7FA" stroke="none" stroke-width="0"/>
+<rect x="68" y="39" width="9" height="78" rx="4" fill="#195AC0" stroke="none" stroke-width="2"/>
+<text x="101" y="61" font-size="22" fill="#195AC0" font-weight="700" text-anchor="start">STEWARD    /    EGO ARCHITECTURE</text>
+<text x="97" y="119" font-size="48" fill="#122D42" font-weight="700" text-anchor="start">Steward 真机接入架构</text>
+<text x="2090" y="62" font-size="21" fill="#647D90" font-weight="700" text-anchor="end">REAL ROBOT     /     01    OF    02</text>
+<text x="2090" y="115" font-size="24" fill="#486174" font-weight="500" text-anchor="end">沿用 Steward 的技能加载、工具注册与 ctx.ego 服务接口</text>
+</g>
+<g id="steward-ego-harness">
+<rect x="678" y="180" width="804" height="826" rx="28" fill="#E5EFFC" stroke="#B1CCE9" stroke-width="2"/>
+<text x="1080" y="238" font-size="36" fill="#195AC0" font-weight="700" text-anchor="middle">Steward 原生 Ego Harness</text>
+<text x="1080" y="282" font-size="25" fill="#486174" font-weight="500" text-anchor="middle">ego-real Profile 装配真机技能、工具和服务</text>
+<rect x="727" y="321" width="706" height="155" rx="18" fill="#12344E" stroke="#12344E" stroke-width="2"/>
+<text x="1080" y="383" font-size="40" fill="#FFFFFF" font-weight="700" text-anchor="middle">主 Agent</text>
+<text x="1080" y="438" font-size="28" fill="#DFEFFA" font-weight="500" text-anchor="middle">根据任务与现场反馈选择技能和工具</text>
+<path d="M1080 478V561" fill="none" stroke="#195AC0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m195AC0)" marker-start="url(#m195AC0)"/>
+<text x="1105" y="528" font-size="24" fill="#195AC0" font-weight="600" text-anchor="start">调用工具，接收结果</text>
+<rect x="727" y="563" width="706" height="160" rx="18" fill="#FFFFFF" stroke="#A8C5E9" stroke-width="2"/>
+<text x="1080" y="626" font-size="36" fill="#195AC0" font-weight="700" text-anchor="middle">原生工具调用</text>
+<text x="1080" y="683" font-size="27" fill="#122D42" font-weight="500" text-anchor="middle">Harness 校验参数，分派给已注册的工具</text>
+<path d="M1080 725V807" fill="none" stroke="#195AC0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m195AC0)" marker-start="url(#m195AC0)"/>
+<text x="1105" y="775" font-size="24" fill="#195AC0" font-weight="600" text-anchor="start">工具通过统一接口读写</text>
+<rect x="727" y="809" width="706" height="153" rx="18" fill="#FFFFFF" stroke="#A8C5E9" stroke-width="2"/>
+<text x="1080" y="871" font-size="41" fill="#195AC0" font-weight="700" text-anchor="middle">ctx.ego</text>
+<text x="1080" y="925" font-size="28" fill="#122D42" font-weight="500" text-anchor="middle">Steward 定义的机器人服务接口</text>
+</g>
+<g id="operator-and-model">
+<rect x="68" y="272" width="508" height="204" rx="20" fill="#FFFFFF" stroke="#CBD9E1" stroke-width="2"/>
+<rect x="96" y="302" width="8" height="33" rx="4" fill="#486174" stroke="none" stroke-width="2"/>
+<text x="120" y="331" font-size="34" fill="#486174" font-weight="700" text-anchor="start">真机控制台</text>
+<text x="97" y="384" font-size="26" fill="#122D42" font-weight="500" text-anchor="start">操作员指令、任务上下文</text>
+<text x="97" y="427" font-size="25" fill="#486174" font-weight="400" text-anchor="start">选择机型，查看进度与执行结果</text>
+<path d="M577 375H725" fill="none" stroke="#486174" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m486174)" marker-start="url(#m486174)"/>
+<text x="644" y="355" font-size="23" fill="#486174" font-weight="600" text-anchor="middle">会话</text>
+<rect x="1584" y="272" width="508" height="204" rx="20" fill="#FFFFFF" stroke="#CBD9E1" stroke-width="2"/>
+<rect x="1612" y="302" width="8" height="33" rx="4" fill="#486174" stroke="none" stroke-width="2"/>
+<text x="1636" y="331" font-size="34" fill="#486174" font-weight="700" text-anchor="start">DeepSeek Flash</text>
+<text x="1613" y="384" font-size="26" fill="#122D42" font-weight="500" text-anchor="start">主 Agent 使用的多模态模型</text>
+<text x="1613" y="427" font-size="25" fill="#486174" font-weight="400" text-anchor="start">理解指令与画面，生成工具调用</text>
+<path d="M1435 375H1582" fill="none" stroke="#486174" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m486174)" marker-start="url(#m486174)"/>
+<text x="1513" y="355" font-size="23" fill="#486174" font-weight="600" text-anchor="middle">推理</text>
+</g>
+<g id="native-skill-discovery">
+<rect x="68" y="562" width="508" height="400" rx="19" fill="#FFFFFF" stroke="#C9BFE5" stroke-width="2"/>
+<rect x="96" y="591" width="177" height="47" rx="9" fill="#F2EFFC" stroke="none" stroke-width="0"/>
+<text x="184.5" y="623.5" font-size="25" fill="#5D47AD" font-weight="700" text-anchor="middle">SKILL.md</text>
+<text x="96" y="699" font-size="34" fill="#5D47AD" font-weight="700" text-anchor="start">原生技能加载器</text>
+<text x="96" y="752" font-size="26" fill="#122D42" font-weight="500" text-anchor="start">skill-filesystem 发现真机技能</text>
+<text x="96" y="795" font-size="26" fill="#122D42" font-weight="500" text-anchor="start">通过 skill 工具读取操作规程</text>
+<path d="M96 830H548" fill="none" stroke="#CBD9E1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="96" y="880" font-size="25" fill="#486174" font-weight="500" text-anchor="start">组合技能声明可复用的动作流程</text>
+<text x="96" y="923" font-size="25" fill="#486174" font-weight="500" text-anchor="start">由 Agent 调用已注册的组合工具</text>
+<path d="M577 674H625V443H725" fill="none" stroke="#5D47AD" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m5D47AD)" marker-start="url(#m5D47AD)"/>
+<rect x="574" y="501" width="98" height="43" rx="0" fill="#F3F7FA" stroke="none" stroke-width="2"/>
+<text x="625" y="531" font-size="22" fill="#5D47AD" font-weight="600" text-anchor="middle">按需读取</text>
+</g>
+<g id="real-provider-and-tools">
+<rect x="1584" y="563" width="508" height="160" rx="18" fill="#FFFFFF" stroke="#C9BFE5" stroke-width="2"/>
+<text x="1611" y="616" font-size="32" fill="#5D47AD" font-weight="700" text-anchor="start">真机工具插件</text>
+<text x="1611" y="661" font-size="25" fill="#5D47AD" font-weight="600" text-anchor="start" class="mono">ctx.tools.register</text>
+<text x="1611" y="699" font-size="24" fill="#122D42" font-weight="500" text-anchor="start">注册工具描述、参数和执行函数</text>
+<path d="M1582 644H1435" fill="none" stroke="#5D47AD" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m5D47AD)"/>
+<text x="1513" y="624" font-size="23" fill="#5D47AD" font-weight="700" text-anchor="middle">注册</text>
+<rect x="1584" y="809" width="508" height="153" rx="18" fill="#FFFFFF" stroke="#C9BFE5" stroke-width="2"/>
+<text x="1611" y="865" font-size="32" fill="#5D47AD" font-weight="700" text-anchor="start">真机服务提供者</text>
+<text x="1611" y="914" font-size="25" fill="#122D42" font-weight="500" text-anchor="start">MotionClient 实现 ctx.ego 接口</text>
+<path d="M1582 885H1435" fill="none" stroke="#5D47AD" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m5D47AD)"/>
+<text x="1513" y="865" font-size="23" fill="#5D47AD" font-weight="700" text-anchor="middle">注入</text>
+</g>
+<g id="motion">
+<defs>
+<marker id="m89E3D2" viewBox="0 0 10 10" markerWidth="14" markerHeight="14" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#89E3D2"/></marker>
+<marker id="mFFBF7D" viewBox="0 0 10 10" markerWidth="14" markerHeight="14" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#FFBF7D"/></marker>
+<marker id="m90C5FF" viewBox="0 0 10 10" markerWidth="14" markerHeight="14" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#90C5FF"/></marker>
+</defs>
+<rect x="68" y="1082" width="2024" height="674" rx="25" fill="#12344E" stroke="none" stroke-width="2"/>
+<text x="104" y="1142" font-size="36" fill="#FFFFFF" font-weight="700" text-anchor="start">真机运行时   /   Motion</text>
+<text x="2054" y="1140" font-size="25" fill="#C9DDEB" font-weight="500" text-anchor="end">动作、姿态与现场事件由同一轮任务管理</text>
+<g id="execution">
+<rect x="104" y="1183" width="474" height="468" rx="18" fill="#1B405B" stroke="#43677E" stroke-width="2"/>
+<text x="132" y="1237" font-size="32" fill="#90C5FF" font-weight="700" text-anchor="start">任务执行</text>
+<text x="132" y="1289" font-size="25" fill="#FFFFFF" font-weight="500" text-anchor="start">请求结束 WAM 或暂停其他动作</text>
+<text x="132" y="1334" font-size="25" fill="#FFFFFF" font-weight="500" text-anchor="start">取消组合中尚未执行的步骤</text>
+<text x="132" y="1379" font-size="24" fill="#C9DDEB" font-weight="500" text-anchor="start">返回停止反馈，不自动续跑</text>
+<path d="M132 1415H550" fill="none" stroke="#507188" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="132" y="1472" font-size="28" fill="#90C5FF" font-weight="700" text-anchor="start">任务调度</text>
+<text x="132" y="1521" font-size="25" fill="#FFFFFF" font-weight="500" text-anchor="start">查询物料、库存和库位</text>
+<text x="132" y="1564" font-size="25" fill="#FFFFFF" font-weight="500" text-anchor="start">协调底盘、升降柱和双臂</text>
+<text x="132" y="1607" font-size="25" fill="#FFFFFF" font-weight="500" text-anchor="start">执行组合技能和 WAM 抓取</text>
+</g>
+<g id="task-monitor">
+<rect x="773" y="1183" width="445" height="468" rx="18" fill="#1B405B" stroke="#43677E" stroke-width="2"/>
+<text x="801" y="1237" font-size="32" fill="#89E3D2" font-weight="700" text-anchor="start">监控与中断</text>
+<text x="801" y="1289" font-size="25" fill="#FFBF7D" font-weight="600" text-anchor="start">一旦检测到疑似掉落</text>
+<text x="801" y="1334" font-size="25" fill="#FFBF7D" font-weight="600" text-anchor="start">立即向执行模块发出中断请求</text>
+<text x="801" y="1379" font-size="24" fill="#C9DDEB" font-weight="500" text-anchor="start">唤醒主 Agent 看图复核物料去向</text>
+<path d="M801 1415H1190" fill="none" stroke="#507188" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="801" y="1472" font-size="28" fill="#89E3D2" font-weight="700" text-anchor="start">常规监控</text>
+<text x="801" y="1521" font-size="25" fill="#FFFFFF" font-weight="500" text-anchor="start">夹爪开合、收臂或任务无进展</text>
+<text x="801" y="1564" font-size="25" fill="#FFFFFF" font-weight="500" text-anchor="start">触发主 Agent 观察现场</text>
+<text x="801" y="1607" font-size="24" fill="#C9DDEB" font-weight="500" text-anchor="start">由主 Agent 判断是否继续</text>
+</g>
+<g id="environment">
+<rect x="1404" y="1183" width="648" height="184" rx="18" fill="#1B405B" stroke="#43677E" stroke-width="2"/>
+<text x="1432" y="1237" font-size="32" fill="#89E3D2" font-weight="700" text-anchor="start">环境感知</text>
+<text x="1432" y="1284" font-size="25" fill="#FFFFFF" font-weight="500" text-anchor="start">头部与双腕相机观察抓取过程和夹持状态</text>
+<text x="1432" y="1328" font-size="25" fill="#FFFFFF" font-weight="500" text-anchor="start">本地检测器从第三人称画面识别疑似掉落</text>
+</g>
+<g id="proprioception">
+<rect x="1404" y="1394" width="648" height="316" rx="18" fill="#1B405B" stroke="#43677E" stroke-width="2"/>
+<text x="1432" y="1448" font-size="32" fill="#89E3D2" font-weight="700" text-anchor="start">本体感知</text>
+<text x="1432" y="1498" font-size="24" fill="#FFFFFF" font-weight="500" text-anchor="start">双臂关节角与夹爪开度</text>
+<text x="1432" y="1540" font-size="24" fill="#FFFFFF" font-weight="500" text-anchor="start">估算双臂姿态与末端位置</text>
+<text x="1432" y="1582" font-size="24" fill="#FFFFFF" font-weight="500" text-anchor="start">识别抬高、收回等动作</text>
+<text x="1432" y="1641" font-size="22" fill="#C9DDEB" font-weight="500" text-anchor="start">左后斜视 · 姿态示意</text>
+<text x="1432" y="1680" font-size="21" fill="#51B3FF" font-weight="600" text-anchor="start">● 左臂</text>
+<text x="1514" y="1680" font-size="21" fill="#FFAD54" font-weight="600" text-anchor="start">● 右臂</text>
+<text x="1594" y="1680" font-size="20" fill="#62DEB1" font-weight="600" text-anchor="start">● 头部相机</text>
+<g id="oblique-arm-pose" aria-label="真机已录制的左臂观察采集框姿态，左后斜视图"><clipPath id="poseClip"><rect x="1716" y="1408" width="322" height="288" rx="14"/></clipPath><g clip-path="url(#poseClip)"><rect x="1716" y="1408" width="322" height="288" fill="#101E2B"/>
+<polyline points="2718.5,1593.8 1717.6,1263.2" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2711.3,1571.2 1957,2010" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2674.2,1619.7 1673.2,1289" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2652.4,1551.8 1898.1,1990.6" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2629.8,1645.5 1628.8,1314.8" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2593.5,1532.3 1839.2,1971.1" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2585.4,1671.3 1584.4,1340.6" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2534.6,1512.9 1780.3,1951.7" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2541,1697.1 1540.1,1366.4" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2475.7,1493.4 1721.5,1932.2" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2496.7,1722.9 1495.7,1392.2" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2416.9,1474 1662.6,1912.8" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2452.3,1748.7 1451.3,1418.1" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2358,1454.5 1603.7,1893.3" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2407.9,1774.5 1407,1443.9" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2299.1,1435.1 1544.8,1873.9" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2363.6,1800.3 1362.6,1469.7" fill="none" stroke="#42586B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2240.2,1415.6 1485.9,1854.4" fill="none" stroke="#42586B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2319.2,1826.1 1318.2,1495.5" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2181.3,1396.2 1427.1,1835" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2274.8,1852 1273.9,1521.3" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2122.5,1376.7 1368.2,1815.5" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2230.5,1877.8 1229.5,1547.1" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2063.6,1357.3 1309.3,1796.1" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2186.1,1903.6 1185.1,1572.9" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2004.7,1337.8 1250.4,1776.6" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2141.7,1929.4 1140.8,1598.7" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="1945.8,1318.4 1191.5,1757.2" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2097.3,1955.2 1096.4,1624.5" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="1886.9,1298.9 1132.7,1737.7" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2053,1981 1052,1650.4" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="1828.1,1279.5 1073.8,1718.3" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="2008.6,2006.8 1007.6,1676.2" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="1769.2,1260 1014.9,1698.8" fill="none" stroke="#24394B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+<polyline points="1857.8,1429.5 1553,1532" fill="none" stroke="#38766B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" stroke-dasharray="5 6"/>
+<polyline points="1857.8,1429.5 1756.2,1413.8" fill="none" stroke="#38766B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" stroke-dasharray="5 6"/>
+<polyline points="1857.8,1429.5 1911.2,1611.3" fill="none" stroke="#38766B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" stroke-dasharray="5 6"/>
+<polyline points="1857.8,1429.5 1707.9,1729.6" fill="none" stroke="#38766B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" stroke-dasharray="5 6"/>
+<polyline points="1553,1532 1756.2,1413.8 1911.2,1611.3 1707.9,1729.6 1553,1532" fill="none" stroke="#38766B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" stroke-dasharray="5 6"/>
+<polyline points="1863.1,1635 1857.8,1429.5" fill="none" stroke="#698193" stroke-linecap="round" stroke-linejoin="round" stroke-width="4"/>
+<polyline points="1857.8,1429.5 1825.6,1462" fill="none" stroke="#62DEB1" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
+<circle cx="1857.8" cy="1429.5" r="7.5" fill="#62DEB1" stroke="#0B1521" stroke-width="1.9"/>
+<polyline points="1795.2,1674.5 1931,1595.5" fill="none" stroke="#8196AA" stroke-linecap="round" stroke-linejoin="round" stroke-width="8"/>
+<polyline points="1795.2,1674.5 1795.2,1633.7 1816.9,1547.4 1739.9,1552.9 1746.1,1577.1 1752.2,1601.1" fill="none" stroke="#0B1521" stroke-linecap="round" stroke-linejoin="round" stroke-width="11"/>
+<polyline points="1795.2,1674.5 1795.2,1633.7 1816.9,1547.4 1739.9,1552.9 1746.1,1577.1 1752.2,1601.1" fill="none" stroke="#51B3FF" stroke-linecap="round" stroke-linejoin="round" stroke-width="6"/>
+<circle cx="1795.2" cy="1674.5" r="6" fill="#51B3FF" stroke="#0B1521" stroke-width="1.9"/>
+<circle cx="1795.2" cy="1633.7" r="6" fill="#51B3FF" stroke="#0B1521" stroke-width="1.9"/>
+<circle cx="1816.9" cy="1547.4" r="6" fill="#51B3FF" stroke="#0B1521" stroke-width="1.9"/>
+<circle cx="1739.9" cy="1552.9" r="6" fill="#51B3FF" stroke="#0B1521" stroke-width="1.9"/>
+<circle cx="1746.1" cy="1577.1" r="6" fill="#51B3FF" stroke="#0B1521" stroke-width="1.9"/>
+<polyline points="1763.6,1607.8 1759.9,1593.1 1744.6,1609 1748.3,1623.6" fill="none" stroke="#51B3FF" stroke-linecap="round" stroke-linejoin="round" stroke-width="4"/>
+<circle cx="1756" cy="1615.7" r="4" fill="#FFFFFF" stroke="#0B1521" stroke-width="1.9"/>
+<polyline points="1756,1615.7 1761.7,1638.3" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/>
+<path d="M1761.7 1638.3l-5.3 -4.5" stroke="#FFFFFF" stroke-width="1.8"/>
+<path d="M1761.7 1638.3l2.6 -6.5" stroke="#FFFFFF" stroke-width="1.8"/>
+<polyline points="1931,1595.5 1931,1554.8 2014.1,1569.3 1941.1,1530.9 1914.5,1518.9 1888.1,1507.1" fill="none" stroke="#0B1521" stroke-linecap="round" stroke-linejoin="round" stroke-width="11"/>
+<polyline points="1931,1595.5 1931,1554.8 2014.1,1569.3 1941.1,1530.9 1914.5,1518.9 1888.1,1507.1" fill="none" stroke="#FFAD54" stroke-linecap="round" stroke-linejoin="round" stroke-width="6"/>
+<circle cx="1931" cy="1595.5" r="6" fill="#FFAD54" stroke="#0B1521" stroke-width="1.9"/>
+<circle cx="1931" cy="1554.8" r="6" fill="#FFAD54" stroke="#0B1521" stroke-width="1.9"/>
+<circle cx="2014.1" cy="1569.3" r="6" fill="#FFAD54" stroke="#0B1521" stroke-width="1.9"/>
+<circle cx="1941.1" cy="1530.9" r="6" fill="#FFAD54" stroke="#0B1521" stroke-width="1.9"/>
+<circle cx="1914.5" cy="1518.9" r="6" fill="#FFAD54" stroke="#0B1521" stroke-width="1.9"/>
+<polyline points="1880,1495.2 1896.1,1502.4 1880.1,1511.8 1864,1504.5" fill="none" stroke="#FFAD54" stroke-linecap="round" stroke-linejoin="round" stroke-width="4"/>
+<circle cx="1872" cy="1499.9" r="4" fill="#FFFFFF" stroke="#0B1521" stroke-width="1.9"/>
+<polyline points="1872,1499.9 1847.1,1488.7" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/>
+<path d="M1847.1 1488.7l6.9 -1.4" stroke="#FFFFFF" stroke-width="1.8"/>
+<path d="M1847.1 1488.7l3.5 6.0" stroke="#FFFFFF" stroke-width="1.8"/>
+</g></g>
+</g>
+<g id="module-links">
+<path d="M538 1082V1044H941V965" fill="none" stroke="#195AC0" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m195AC0)"/>
+<path d="M538 1082V1182" fill="none" stroke="#90C5FF" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m90C5FF)"/>
+<text x="739" y="1031" font-size="23" fill="#195AC0" font-weight="600" text-anchor="middle">工具请求与结果</text>
+<path d="M1126 1182V1082" fill="none" stroke="#90C5FF" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1126 1082V965" fill="none" stroke="#195AC0" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m195AC0)"/>
+<text x="1149" y="1051" font-size="23" fill="#195AC0" font-weight="600" text-anchor="start">事件与观测经工具返回</text>
+<path d="M580 1511H771" fill="none" stroke="#90C5FF" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m90C5FF)"/>
+<text x="675" y="1490" font-size="23" fill="#90C5FF" font-weight="600" text-anchor="middle">执行进度</text>
+<path d="M771 1308H580" fill="none" stroke="#FFBF7D" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mFFBF7D)"/>
+<text x="675" y="1288" font-size="23" fill="#FFBF7D" font-weight="700" text-anchor="middle">异常中断</text>
+<path d="M1402 1308H1220" fill="none" stroke="#FFBF7D" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mFFBF7D)"/>
+<text x="1311" y="1288" font-size="23" fill="#FFBF7D" font-weight="700" text-anchor="middle">疑似掉落</text>
+<path d="M1402 1511H1220" fill="none" stroke="#89E3D2" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m89E3D2)"/>
+<text x="1311" y="1490" font-size="23" fill="#89E3D2" font-weight="600" text-anchor="middle">姿态变化</text>
+</g>
+</g>
+<g id="external-systems">
+<rect x="68" y="1853" width="384" height="154" rx="20" fill="#FFFFFF" stroke="#B5D9CE" stroke-width="2"/>
+<text x="260" y="1916" font-size="32" fill="#007266" font-weight="700" text-anchor="middle">物料系统</text>
+<text x="260" y="1970" font-size="24" fill="#122D42" font-weight="500" text-anchor="middle">库存、规格和库位坐标</text>
+<rect x="487" y="1853" width="427" height="154" rx="20" fill="#FFFFFF" stroke="#B5D9CE" stroke-width="2"/>
+<text x="700.5" y="1916" font-size="32" fill="#007266" font-weight="700" text-anchor="middle">VeOmni WAM</text>
+<text x="700.5" y="1970" font-size="24" fill="#122D42" font-weight="500" text-anchor="middle">模型推理与抓取执行</text>
+<rect x="949" y="1853" width="582" height="154" rx="20" fill="#FFFFFF" stroke="#B5D9CE" stroke-width="2"/>
+<text x="1240" y="1916" font-size="32" fill="#007266" font-weight="700" text-anchor="middle">移动与操作设备</text>
+<text x="1240" y="1970" font-size="24" fill="#122D42" font-weight="500" text-anchor="middle">NAVIS 底盘、升降柱、双臂</text>
+<rect x="1566" y="1853" width="526" height="154" rx="20" fill="#FFFFFF" stroke="#B5D9CE" stroke-width="2"/>
+<text x="1829" y="1916" font-size="32" fill="#007266" font-weight="700" text-anchor="middle">相机服务</text>
+<text x="1829" y="1970" font-size="24" fill="#122D42" font-weight="500" text-anchor="middle">头部、双腕、第三人称</text>
+<path d="M207 1756V1652" fill="none" stroke="#89E3D2" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m89E3D2)"/>
+<path d="M207 1756V1851" fill="none" stroke="#007266" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m007266)"/>
+<path d="M351 1756V1652" fill="none" stroke="#89E3D2" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m89E3D2)"/>
+<path d="M351 1756V1798H697V1851" fill="none" stroke="#007266" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m007266)"/>
+<path d="M1036 1756V1718H500V1652" fill="none" stroke="#89E3D2" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m89E3D2)"/>
+<path d="M1036 1756V1851" fill="none" stroke="#007266" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m007266)"/>
+<path d="M1428 1851V1804H1617V1756" fill="none" stroke="#007266" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1617 1756V1711" fill="none" stroke="#89E3D2" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m89E3D2)"/>
+<path d="M1975 1851V1806H2128V1274H2092" fill="none" stroke="#007266" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2092 1274H2054" fill="none" stroke="#89E3D2" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m89E3D2)"/>
+<text x="1232" y="1811" font-size="25" fill="#007266" font-weight="700" text-anchor="middle">外部服务与设备</text>
+</g>
+<g id="footer" transform="translate(0 328)">
+<path d="M68 1736H2092" fill="none" stroke="#CBD9E1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="68" y="1776" font-size="21" fill="#486174" font-weight="600" text-anchor="start">STEWARD    /    EGO REAL     ·     AgileX Cobot Magic   /   ALOHA Split</text>
+<text x="2092" y="1776" font-size="20" fill="#486174" font-weight="500" text-anchor="end">Steward  ·  真机插件与运行时     ·     34a2120af0     /     2026-12-29</text>
+</g>
+</svg>

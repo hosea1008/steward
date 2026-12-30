@@ -274,6 +274,22 @@ def test_arm_return_excludes_zero_and_unraised_oblique_poses_without_consuming_t
     assert detector.update(11.76, level)
 
 
+@pytest.mark.parametrize('extra,angle', [([], 0), (['pointing_down'], -35), (['pointing_up'], 40)])
+def test_large_return_requires_continuous_height_regardless_of_wrist_pitch(extra, angle):
+    detector = _RightArmReturn(10, require_raised=True)
+    low = _arm_sample(['retracted', *extra], angle)
+    high = _arm_sample(['retracted', 'raised', *extra], angle)
+    assert not detector.update(10.1, _arm_sample(['extended', 'raised']))
+    assert not detector.update(10.2, low)
+    assert not detector.update(10.46, low)
+    assert not detector.update(10.5, high)
+    assert not detector.update(10.7, low)
+    assert not detector.update(10.8, high)
+    assert not detector.update(11, high)
+    assert detector.update(11.06, high)
+    assert not detector.update(11.34, high)
+
+
 def test_arm_return_requires_a_reach_and_fresh_sustained_samples():
     detector = _RightArmReturn(10)
     down = _arm_sample(['retracted', 'pointing_down'], -36)

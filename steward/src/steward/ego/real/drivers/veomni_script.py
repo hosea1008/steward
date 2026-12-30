@@ -6,7 +6,7 @@ import signal
 import subprocess
 import time
 
-NAME = 'VeOmni WAM · Piper 脚本'
+NAME = 'Xi0-4DWAM · Piper 脚本'
 # Leave time for the worker to report the outcome before ArmWorker's 8 s shutdown limit.
 STOP_GRACE_S = 4
 

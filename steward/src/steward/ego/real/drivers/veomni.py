@@ -8,7 +8,7 @@ import time
 
 from steward.net import HttpError, call
 
-NAME = 'VeOmni WAM · Cobot Magic'
+NAME = 'Xi0-4DWAM · Cobot Magic'
 
 
 def api(url, path, body=None, *, timeout=3):

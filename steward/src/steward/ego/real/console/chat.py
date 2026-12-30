@@ -263,7 +263,8 @@ class ConsoleAgent:
             if motion_enabled and 'alarm_light' in config:
                 self.motion.alarm_light = AlarmLight(config, emit)
             self.chat = RealChat(config, self.motion, home, env_file)
-            self.chat.agents['robot'].before_turn = lambda: self.motion.begin_prepared(self.chat.skills.composites)
+            self.chat.agents['robot'].before_turn = lambda: self.motion.begin_prepared(
+                self.chat.skills.composites, raised_return_prompts=self.chat.skills.raised_return_prompts)
             if 'arm_pose' in config:
                 self.motion.poses = PoseStream(config)
                 self.motion.poses.start()

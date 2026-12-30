@@ -17,6 +17,7 @@ from steward.net import HttpError
 from ..token_usage import TokenUsage
 from .adapters import mjpeg_frames
 from .recording_markdown import render_turn
+from .skills import wam_task_names
 from .third_camera import PacketVideo
 
 
@@ -108,11 +109,7 @@ class Turn:
     def __init__(self, folder, number, config, skills, before, poses=None, frames=None):
         self.path = folder / f'turn-{number:04d}.json'
         self.before = before
-        self.names = {}
-        for line in skills.entries.get('factory-wam-operation', {}).get('text', '').splitlines():
-            fields = [s.strip(' `') for s in line.strip().strip('|').split('|')]
-            if len(fields) == 3 and fields[2].isdigit():
-                self.names[fields[1]] = fields[0]
+        self.names = wam_task_names(skills)
         self.entries = []
         self.results = {}
         self.inferences = []

@@ -29,7 +29,8 @@ RETURN_ZERO_DEG = 1
 class _RightArmReturn:
     """Detect one sustained return per reach, using distinct measured samples."""
 
-    def __init__(self, started_at):
+    def __init__(self, started_at, *, require_raised=False):
+        self.require_raised = require_raised
         self.last = started_at
         self.since = None
         self.armed = False
@@ -47,8 +48,8 @@ class _RightArmReturn:
             self.armed = True
         # The Piper zero pose is both retracted and almost level (about +5°).
         at_zero = all(abs(joint) <= RETURN_ZERO_DEG for joint in right['joints_deg'])
-        eligible = (abs(right['elevation_deg']) <= RETURN_LEVEL_DEG
-                    or any(label in labels for label in ('raised', 'pointing_up', 'pointing_down')))
+        eligible = 'raised' in labels or (not self.require_raised and (
+            abs(right['elevation_deg']) <= RETURN_LEVEL_DEG or 'pointing_up' in labels or 'pointing_down' in labels))
         if not self.armed or 'retracted' not in labels or at_zero or not eligible:
             self.since = None
             return False
@@ -321,7 +322,7 @@ class Task:
                 self.progress_at = changed = now
             self.last_change[key] = (mm, current, changed)
 
-    def start(self, budget):
+    def start(self, budget, *, require_raised=False):
         with self.cv:
             self._check()
             self.finish = threading.Event()
@@ -333,7 +334,7 @@ class Task:
             self.progress_at = time.monotonic()
             self.head_since = self.progress_at
             self.grasp_started = False
-            self.arm_return = _RightArmReturn(time.time())
+            self.arm_return = _RightArmReturn(time.time(), require_raised=require_raised)
             self._publish('wam_started', 'PROGRESS')
             self.cv.notify_all()
             return self.operation.copy()

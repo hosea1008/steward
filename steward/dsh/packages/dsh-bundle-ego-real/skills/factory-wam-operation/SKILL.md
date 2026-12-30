@@ -1,6 +1,6 @@
 ---
 name: factory-wam-operation
-description: VeOmni 工厂采集与本体采集框放料。右臂提大塑料袋边缘、提小塑料袋边缘或取胶带，含抓取预设、监控和原地下放规程。
+description: Xi0-4DWAM 工厂采集与本体采集框放料。右臂提大塑料袋边缘、提小塑料袋边缘或左臂取胶带，含抓取预设、监控和原地下放规程。
 ---
 
 # 工厂 WAM 操作
@@ -11,11 +11,11 @@ description: VeOmni 工厂采集与本体采集框放料。右臂提大塑料袋
 
 操作员维护下表的任务名、英文 prompt 和 max_chunks。选择匹配的任务，将同一行的 prompt 和 max_chunks 原样传给连续组合的 items 行或单独调用的 `wam_start`，不自行改写或调整上限。其余参数由推理客户端配置。max_chunks 是单次尝试的上限，无需用完所有 chunk。若操作员另设任务总预算或次数限制，重试也计入其中。
 
-| 右臂任务 | prompt | max_chunks |
+| 任务名 | prompt | max_chunks |
 | --- | --- | --- |
 | 抓取大件物料 | use the right arm to pick up the edge of the large plastic bag from the box in the top center | 128 |
 | 抓取小件物料 | use the right arm to pick up the edge of the small plastic bag from the box in the bottom center | 128 |
-| 抓取特殊物料（胶带） | use the right arm to pick up the tape pack from the box in the bottom center | 128 |
+| 抓取特殊物料（胶带） | use the left arm to pick up the tape pack from the box in the bottom center | 128 |
 
 ## 监控和纠偏
 
@@ -34,7 +34,7 @@ WAM 会重复动作，不能自行判断是否抓到。常规监控事件提醒�
 - **前伸、接近**。经过邻框上方、斜伸或横向对准时继续监控，不判错框。右腕画面中邻框物料可能投影在两指之间。此时 `gripper_closing` 可能只是预调开度，只触发观察，不能据此认定开始夹取。
 - **下探、夹取**。仅在此阶段结合夹爪判断错框。头部看指尖相对隔板的轨迹和实际下探位置，右腕看指尖贴近的物料，结合当前开度变化判断夹取对象。明确指尖已深入邻框并对准其中物料下探或闭合，立即调用 `wam_finish`，不等提起。阶段或位置不清时立即补看最新头部和右腕画面。
 - **提起**。已提起的物体与目标物料明显不符，立即调用 `wam_finish`，无需再判断来自哪个框。
-- **收臂检查**。收到 `right_arm_retracted` 或 `right_arm_retracted_down`，立即核对本次头部序列和右腕，看有几件随爪移动、是否滑脱。抬高、水平、朝上或朝下收回都要检查，无需等夹爪转向或手臂静止。归零姿态不触发收臂检查。抬高收回到头部相机附近时，轻微晃动不影响判断。姿态本身不能证明持物。任何一帧已足以判断时直接决策，无需等姿态事件。
+- **收臂检查**。收到 `right_arm_retracted` 或 `right_arm_retracted_down`，立即核对本次头部序列和右腕，判断随爪件数及滑脱。大件只在右臂同时收回且抬高时触发，夹爪朝上不能替代抬高。其他物料收回且抬高、水平、朝上或朝下均触发。归零不触发。收回到头部相机附近时，轻微晃动不影响判断。姿态不能证明持物，画面明确就决策，不等事件或静止。
 - **抓稳即停**。确认抓稳一件，立即选已确认的连续入框分支或用 `wam_finish`，不再等下一次定时观察、不等手臂静止、不等 WAM 自行开爪或入框。大件可先结束 WAM 再核实远端。已入框、可能重复抓取或反复无进展也及时结束。证据不足时立刻补看关键视角。操作终态前不下发其他运动。`task_success=unknown` 仅表示客户端不判断物料结果。
 - **结束取图**。请求结束后等待至终态。大件用 `monitor_wait(operation_id=本次操作ID, cameras="head,right_wrist,third")`，其他沿用原视角。若大件已到终态且仍可能持物，缺第三人称时用 `observe_robot(cameras="third")` 补看。用终态画面核实持物、脱离和分离情况，已有画面不重复取图。
 - **原位重试**。明确抓空或掉回源箱且没有重复取料风险时，允许 WAM 自主重试。正常结束或用完预算仍未取到，目标仍可取时自主重新发起，使用新的操作 ID。保持当前姿态，不自动归零或松爪。连续失败时按 Task Context 调整起始位置。设备故障或人工停止不作为抓空重试。

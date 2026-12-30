@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2160" height="2200" viewBox="0 0 2160 2200" role="img" aria-labelledby="title desc"><title id="title">Steward 真机取料与 WAM 执行流程</title><desc id="desc">主 Agent 规划取料，运行时并行准备移动与监控。WAM 抓取过程中根据本体和环境反馈继续尝试、主动叫停或处理掉落。停稳后选择重新抓取、入框或请求人工介入。</desc><defs>
+<marker id="m122D42" viewBox="0 0 10 10" markerWidth="16" markerHeight="16" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#122D42"/></marker>
+<marker id="m486174" viewBox="0 0 10 10" markerWidth="16" markerHeight="16" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#486174"/></marker>
+<marker id="m647D90" viewBox="0 0 10 10" markerWidth="16" markerHeight="16" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#647D90"/></marker>
+<marker id="m195AC0" viewBox="0 0 10 10" markerWidth="16" markerHeight="16" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#195AC0"/></marker>
+<marker id="m007266" viewBox="0 0 10 10" markerWidth="16" markerHeight="16" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#007266"/></marker>
+<marker id="m9A5206" viewBox="0 0 10 10" markerWidth="16" markerHeight="16" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#9A5206"/></marker>
+<marker id="mB23536" viewBox="0 0 10 10" markerWidth="16" markerHeight="16" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#B23536"/></marker>
+<marker id="m5D47AD" viewBox="0 0 10 10" markerWidth="16" markerHeight="16" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#5D47AD"/></marker>
+<marker id="mFFFFFF" viewBox="0 0 10 10" markerWidth="16" markerHeight="16" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#FFFFFF"/></marker>
+<marker id="m12344E" viewBox="0 0 10 10" markerWidth="16" markerHeight="16" refX="9.8" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#12344E"/></marker>
+</defs><style>text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif}.mono{font-family:"DejaVu Sans Mono","Noto Sans Mono CJK SC",monospace}</style>
+
+<g id="heading">
+<rect x="0" y="0" width="2160" height="2200" rx="0" fill="#F3F7FA" stroke="none" stroke-width="2.5"/>
+<rect x="68" y="40" width="9" height="79" rx="4" fill="#195AC0" stroke="none" stroke-width="2.5"/>
+<text x="101" y="62" font-size="22" fill="#195AC0" font-weight="700" text-anchor="start">STEWARD    /    PICKING WORKFLOW</text>
+<text x="98" y="122" font-size="51" fill="#122D42" font-weight="700" text-anchor="start">Steward 真机取料流程</text>
+<text x="2092" y="64" font-size="21" fill="#486174" font-weight="700" text-anchor="end">REAL ROBOT     /     02    OF    02</text>
+<text x="2092" y="116" font-size="26" fill="#486174" font-weight="500" text-anchor="end">主 Agent 负责决策，真机运行时协调执行与监控</text>
+</g>
+<g id="order">
+<rect x="132" y="184" width="1896" height="155" rx="24" fill="#12344E" stroke="none" stroke-width="2.5"/>
+<text x="400" y="244" font-size="33" fill="#FFFFFF" font-weight="700" text-anchor="middle">操作员下单</text>
+<text x="400" y="298" font-size="27" fill="#CBE0EF" font-weight="500" text-anchor="middle">指定物料和数量</text>
+<text x="1080" y="244" font-size="35" fill="#FFFFFF" font-weight="700" text-anchor="middle">主 Agent 制定计划</text>
+<text x="1080" y="298" font-size="27" fill="#CBE0EF" font-weight="500" text-anchor="middle">结合任务上下文和技能安排取料</text>
+<text x="1760" y="244" font-size="33" fill="#FFFFFF" font-weight="700" text-anchor="middle">物料系统</text>
+<text x="1760" y="298" font-size="27" fill="#CBE0EF" font-weight="500" text-anchor="middle">提供库存与库位信息</text>
+<path d="M636 260H786" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mFFFFFF)"/>
+<path d="M1524 260H1374" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mFFFFFF)"/>
+</g>
+<path d="M1080 341V426" fill="none" stroke="#195AC0" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m195AC0)"/>
+<text x="1102" y="392.5" font-size="25" fill="#195AC0" font-weight="600" text-anchor="start">按件执行</text>
+<g id="parallel">
+<rect x="320" y="428" width="1520" height="164" rx="22" fill="#FFFFFF" stroke="#CBD9E1" stroke-width="2.5"/>
+<text x="690" y="491" font-size="34" fill="#5D47AD" font-weight="700" text-anchor="middle">移动就位</text>
+<text x="690" y="546" font-size="28" fill="#122D42" font-weight="500" text-anchor="middle">底盘导航与升降柱按需联动</text>
+<text x="1470" y="491" font-size="34" fill="#007266" font-weight="700" text-anchor="middle">启动或更新监控</text>
+<text x="1470" y="546" font-size="28" fill="#122D42" font-weight="500" text-anchor="middle">设置观察目标，确认掉落检测就绪</text>
+<path d="M1080 451V569" fill="none" stroke="#CBD9E1" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1017" y="486" width="126" height="46" rx="10" fill="#F1EEFD" stroke="none" stroke-width="2.5"/>
+<text x="1080" y="518" font-size="24" fill="#5D47AD" font-weight="700" text-anchor="middle">并行</text>
+</g>
+<path d="M1080 594V681" fill="none" stroke="#5D47AD" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m5D47AD)"/>
+<text x="1102" y="646.5" font-size="25" fill="#5D47AD" font-weight="600" text-anchor="start">移动与监控均已就绪</text>
+<g id="wam">
+<rect x="641" y="683" width="878" height="150" rx="22" fill="#12344E" stroke="none" stroke-width="2.5"/>
+<text x="1080" y="742" font-size="36" fill="#FFFFFF" font-weight="700" text-anchor="middle">启动 WAM 抓取</text>
+<text x="1080" y="795" font-size="28" fill="#D9EBF8" font-weight="500" text-anchor="middle">主 Agent 选用技能预设，WAM 控制机械臂</text>
+</g>
+<path d="M1080 835V923" fill="none" stroke="#007266" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m007266)"/>
+<text x="1102" y="888" font-size="25" fill="#007266" font-weight="600" text-anchor="start">执行进度</text>
+<g id="proprioception">
+<rect x="132" y="925" width="488" height="180" rx="22" fill="#FFFFFF" stroke="#CBD9E1" stroke-width="2.5"/>
+<rect x="336" y="925" width="80" height="6" rx="3" fill="#007266" stroke="none" stroke-width="2.5"/>
+<text x="376" y="979" font-size="32" fill="#007266" font-weight="700" text-anchor="middle">本体感知</text>
+<text x="376" y="1030" font-size="26" fill="#122D42" font-weight="500" text-anchor="middle">获取双臂姿态和夹爪开度</text>
+<text x="376" y="1070" font-size="26" fill="#122D42" font-weight="500" text-anchor="middle">识别收臂与夹爪开合</text>
+</g>
+<g id="monitor">
+<rect x="719" y="925" width="722" height="180" rx="22" fill="#E4F5EF" stroke="#007266" stroke-width="2.5"/>
+<rect x="1040" y="925" width="80" height="6" rx="3" fill="#007266" stroke="none" stroke-width="2.5"/>
+<text x="1080" y="980" font-size="34" fill="#007266" font-weight="700" text-anchor="middle">事件监控唤醒主 Agent</text>
+<text x="1080" y="1030" font-size="28" fill="#122D42" font-weight="500" text-anchor="middle">结合姿态和画面判断抓取进展</text>
+<text x="1080" y="1070" font-size="28" fill="#122D42" font-weight="500" text-anchor="middle">决定继续观察还是叫停 WAM</text>
+</g>
+<g id="environment">
+<rect x="1540" y="925" width="488" height="180" rx="22" fill="#FFFFFF" stroke="#CBD9E1" stroke-width="2.5"/>
+<rect x="1744" y="925" width="80" height="6" rx="3" fill="#007266" stroke="none" stroke-width="2.5"/>
+<text x="1784" y="979" font-size="32" fill="#007266" font-weight="700" text-anchor="middle">环境感知</text>
+<text x="1784" y="1030" font-size="26" fill="#122D42" font-weight="500" text-anchor="middle">头部和腕部相机观察抓取</text>
+<text x="1784" y="1070" font-size="26" fill="#122D42" font-weight="500" text-anchor="middle">第三视角监测物料掉落</text>
+</g>
+<path d="M622 1015H717" fill="none" stroke="#007266" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m007266)"/>
+<path d="M1538 1015H1443" fill="none" stroke="#007266" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m007266)"/>
+<path d="M800 1107V1154H376V1203" fill="none" stroke="#007266" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m007266)"/>
+<rect x="395" y="1130" width="272" height="46" rx="10" fill="#E4F5EF" stroke="none" stroke-width="2.5"/>
+<text x="531" y="1162" font-size="24" fill="#007266" font-weight="700" text-anchor="middle">仍可继续尝试</text>
+<path d="M1080 1107V1203" fill="none" stroke="#5D47AD" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m5D47AD)"/>
+<text x="1102" y="1164" font-size="25" fill="#5D47AD" font-weight="600" text-anchor="start">抓稳或需要纠偏</text>
+<path d="M1784 1107V1203" fill="none" stroke="#9A5206" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m9A5206)"/>
+<text x="1808" y="1164" font-size="25" fill="#9A5206" font-weight="700" text-anchor="start">疑似掉落</text>
+<g id="wam-retry">
+<rect x="132" y="1205" width="488" height="180" rx="22" fill="#FFFFFF" stroke="#CBD9E1" stroke-width="2.5"/>
+<rect x="336" y="1205" width="80" height="6" rx="3" fill="#007266" stroke="none" stroke-width="2.5"/>
+<text x="376" y="1259" font-size="32" fill="#007266" font-weight="700" text-anchor="middle">WAM 自主重试</text>
+<text x="376" y="1310" font-size="26" fill="#122D42" font-weight="500" text-anchor="middle">抓空后仍可重抓</text>
+<text x="376" y="1350" font-size="26" fill="#122D42" font-weight="500" text-anchor="middle">保留当前 WAM 任务</text>
+</g>
+<path d="M130 1295H72V874H835V923" fill="none" stroke="#007266" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m007266)" stroke-dasharray="13 10"/>
+<rect x="254.5" y="850" width="291" height="46" rx="10" fill="#E4F5EF" stroke="none" stroke-width="2.5"/>
+<text x="400" y="882" font-size="24" fill="#007266" font-weight="700" text-anchor="middle">继续监控本次抓取</text>
+<g id="agent-stop">
+<rect x="719" y="1205" width="722" height="180" rx="22" fill="#FFFFFF" stroke="#CBD9E1" stroke-width="2.5"/>
+<rect x="1040" y="1205" width="80" height="6" rx="3" fill="#5D47AD" stroke="none" stroke-width="2.5"/>
+<text x="1080" y="1260" font-size="34" fill="#5D47AD" font-weight="700" text-anchor="middle">主 Agent 叫停 WAM</text>
+<text x="1080" y="1310" font-size="28" fill="#122D42" font-weight="500" text-anchor="middle">抓稳后结束抓取，准备入框</text>
+<text x="1080" y="1350" font-size="28" fill="#122D42" font-weight="500" text-anchor="middle">抓错或多次无进展时中止</text>
+</g>
+<g id="drop-interrupt">
+<rect x="1540" y="1205" width="488" height="180" rx="22" fill="#FFF2D9" stroke="#9A5206" stroke-width="2.5"/>
+<rect x="1744" y="1205" width="80" height="6" rx="3" fill="#9A5206" stroke="none" stroke-width="2.5"/>
+<text x="1784" y="1259" font-size="32" fill="#9A5206" font-weight="700" text-anchor="middle">掉落事件触发中断</text>
+<text x="1784" y="1310" font-size="26" fill="#122D42" font-weight="500" text-anchor="middle">请求停止当前动作</text>
+<text x="1784" y="1350" font-size="26" fill="#122D42" font-weight="500" text-anchor="middle">取消后续步骤，交回主 Agent</text>
+</g>
+<path d="M1784 1387V1431H1314V1483" fill="none" stroke="#9A5206" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m9A5206)"/>
+<path d="M1080 1387V1483" fill="none" stroke="#5D47AD" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m5D47AD)"/>
+<g id="review">
+<rect x="435" y="1485" width="1290" height="154" rx="22" fill="#EAF2FF" stroke="#195AC0" stroke-width="2.5"/>
+<rect x="1040" y="1485" width="80" height="6" rx="3" fill="#195AC0" stroke="none" stroke-width="2.5"/>
+<text x="1080" y="1545" font-size="35" fill="#195AC0" font-weight="700" text-anchor="middle">主 Agent 复核结果</text>
+<text x="1080" y="1599" font-size="28" fill="#122D42" font-weight="500" text-anchor="middle">WAM 停止或自行结束后，结合姿态与画面确认持物状态和物料去向</text>
+</g>
+<path d="M1080 1641V1691H376V1744" fill="none" stroke="#195AC0" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m195AC0)"/>
+<path d="M1080 1691H1784V1744" fill="none" stroke="#B23536" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mB23536)"/>
+<path d="M1080 1691V1744" fill="none" stroke="#007266" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m007266)"/>
+<circle cx="1080" cy="1691" r="6.5" fill="#486174"/>
+<rect x="255.5" y="1667" width="241" height="46" rx="10" fill="#EAF2FF" stroke="none" stroke-width="2.5"/>
+<text x="376" y="1699" font-size="24" fill="#195AC0" font-weight="700" text-anchor="middle">未取到，仍可补抓</text>
+<rect x="915" y="1667" width="330" height="46" rx="10" fill="#E4F5EF" stroke="none" stroke-width="2.5"/>
+<text x="1080" y="1699" font-size="24" fill="#007266" font-weight="700" text-anchor="middle">持物已脱离源箱或已入框</text>
+<rect x="1643" y="1667" width="282" height="46" rx="10" fill="#FFF0ED" stroke="none" stroke-width="2.5"/>
+<text x="1784" y="1699" font-size="24" fill="#B23536" font-weight="700" text-anchor="middle">落地或需要人工介入</text>
+<g id="agent-retry">
+<rect x="132" y="1746" width="488" height="180" rx="22" fill="#EAF2FF" stroke="#195AC0" stroke-width="2.5"/>
+<rect x="336" y="1746" width="80" height="6" rx="3" fill="#195AC0" stroke="none" stroke-width="2.5"/>
+<text x="376" y="1800" font-size="32" fill="#195AC0" font-weight="700" text-anchor="middle">主 Agent 重新发起抓取</text>
+<text x="376" y="1851" font-size="26" fill="#122D42" font-weight="500" text-anchor="middle">确认仍需取料，按需纠偏</text>
+<text x="376" y="1891" font-size="26" fill="#122D42" font-weight="500" text-anchor="middle">再次启动 WAM 并重新监控</text>
+</g>
+<path d="M130 1836H29V758H639" fill="none" stroke="#195AC0" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m195AC0)" stroke-dasharray="13 10"/>
+<rect x="174.5" y="734" width="291" height="46" rx="10" fill="#EAF2FF" stroke="none" stroke-width="2.5"/>
+<text x="320" y="766" font-size="24" fill="#195AC0" font-weight="700" text-anchor="middle">新建 WAM 任务</text>
+<g id="place">
+<rect x="719" y="1746" width="722" height="180" rx="22" fill="#FFFFFF" stroke="#CBD9E1" stroke-width="2.5"/>
+<rect x="1040" y="1746" width="80" height="6" rx="3" fill="#007266" stroke="none" stroke-width="2.5"/>
+<text x="1080" y="1801" font-size="34" fill="#007266" font-weight="700" text-anchor="middle">入框与计数</text>
+<text x="1080" y="1851" font-size="28" fill="#122D42" font-weight="500" text-anchor="middle">持物时调用下放组合，松爪后归零</text>
+<text x="1080" y="1891" font-size="28" fill="#122D42" font-weight="500" text-anchor="middle">已入框的物料直接计数</text>
+</g>
+<g id="manual">
+<rect x="1540" y="1746" width="488" height="180" rx="22" fill="#FFF0ED" stroke="#B23536" stroke-width="2.5"/>
+<rect x="1744" y="1746" width="80" height="6" rx="3" fill="#B23536" stroke="none" stroke-width="2.5"/>
+<text x="1784" y="1800" font-size="32" fill="#B23536" font-weight="700" text-anchor="middle">停止取料并告警</text>
+<text x="1784" y="1851" font-size="26" fill="#122D42" font-weight="500" text-anchor="middle">底盘保持原地，呼叫操作员</text>
+<text x="1784" y="1891" font-size="26" fill="#122D42" font-weight="500" text-anchor="middle">结束本轮并报告缺口</text>
+</g>
+<path d="M1080 1928V2029" fill="none" stroke="#195AC0" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m195AC0)"/>
+<text x="1102" y="1987.5" font-size="25" fill="#195AC0" font-weight="600" text-anchor="start">需求已满足</text>
+<path d="M1380 1928V1977H2096V510H1842" fill="none" stroke="#5D47AD" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#m5D47AD)" stroke-dasharray="13 10"/>
+<rect x="1595" y="1953" width="260" height="46" rx="10" fill="#F1EEFD" stroke="none" stroke-width="2.5"/>
+<text x="1725" y="1985" font-size="24" fill="#5D47AD" font-weight="700" text-anchor="middle">继续取下一件</text>
+<rect x="719" y="2031" width="722" height="94" rx="23" fill="#12344E" stroke="none" stroke-width="2.5"/>
+<text x="1080" y="2091" font-size="34" fill="#FFFFFF" font-weight="700" text-anchor="middle">完成任务，结束监控并汇报</text>
+<g id="footer">
+<path d="M68 2154H2092" fill="none" stroke="#CBD9E1" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="68" y="2189" font-size="21" fill="#486174" font-weight="600" text-anchor="start">STEWARD    /    EGO REAL     ·     AgileX Cobot Magic   /   ALOHA Split</text>
+<text x="2092" y="2189" font-size="21" fill="#486174" font-weight="500" text-anchor="end">典型多库位取料任务    ·    2026-12-29</text>
+</g>
+</svg>

@@ -192,7 +192,7 @@ def test_factory_skill_policy_and_budgets():
         assert [line for line in body.splitlines() if line.startswith('| 抓取')] == [
             '| 抓取大件物料 | use the right arm to pick up the edge of the large plastic bag from the box in the top center | 128 |',
             '| 抓取小件物料 | use the right arm to pick up the edge of the small plastic bag from the box in the bottom center | 128 |',
-            '| 抓取特殊物料（胶带） | use the right arm to pick up the tape pack from the box in the bottom center | 128 |',
+            '| 抓取特殊物料（胶带） | use the left arm to pick up the tape pack from the box in the bottom center | 128 |',
         ]
         assert '线缆' not in body and '线缆' not in catalog.detail('factory-wam-operation')['description']
         assert '没有归还预设' in body and 'wam_finish' in body

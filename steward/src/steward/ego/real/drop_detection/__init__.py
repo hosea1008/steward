@@ -9,8 +9,8 @@ import time
 from steward.net import HttpError
 
 PERIOD = .1
-MAX_GAP = 4.0
-MAX_WINDOW_GAP = 6.0
+MAX_GAP = 8.0
+MAX_WINDOW_GAP = MAX_GAP + 2.0  # Allow a late reconnect to rebuild the five-frame window.
 
 
 class DropWatch:

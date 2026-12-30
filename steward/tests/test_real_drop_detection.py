@@ -416,14 +416,16 @@ def test_invalid_camera_input_only_sounds_alarm_on_motion_request(rig):
 
 def test_fresh_frame_and_window_have_independent_deadlines(rig):
     _, watch, _ = rig
-    watch.required_since = 100.
-    assert watch._timeout(103.99) is None
-    assert '4 秒无可用新帧' in watch._timeout(104.)
-    watch.last = 103.8
-    assert watch._timeout(105.99) is None
-    assert '6 秒未形成完整' in watch._timeout(106.)
-    watch.last_window = watch.last = 105.9
-    assert watch._timeout(106.) is None
+    with watch.task.cv:
+        watch.required_since = 100.
+        assert watch._timeout(107.99) is None
+        assert '8 秒无可用新帧' in watch._timeout(108.)
+        watch.last = 107.99
+        assert watch._timeout(109.99) is None
+        assert '10 秒未形成完整' in watch._timeout(110.)
+        watch.last_window = watch.last = 109.9
+        assert watch._timeout(110.) is None
+        watch.required_since = None
 
 
 def test_recovering_snapshot_stream_keeps_motion_alive_but_new_motion_waits(rig):
@@ -432,8 +434,8 @@ def test_recovering_snapshot_stream_keeps_motion_alive_but_new_motion_waits(rig)
     watch.require()
     with watch.task.cv:
         watch.admit()
-        watch.last = time.monotonic() - 3.2
-        watch.last_window = watch.required_since = time.monotonic() - 4.5
+        watch.last = time.monotonic() - 6.5
+        watch.last_window = watch.required_since = time.monotonic() - 7.0
     data = jpeg(60)
     motion.frames.update_health({'third': True}, third_status=dict(frame_id=5, age_ms=0, fps=30))
     now = time.monotonic()
@@ -442,7 +444,7 @@ def test_recovering_snapshot_stream_keeps_motion_alive_but_new_motion_waits(rig)
             watch.batch.append((now - (4 - i) * .08, i, data))
     with watch.task.cv:
         assert watch.task.cv.wait_for(lambda: watch.sequence == 4, 1)
-        assert watch.last == now and watch.last_window < now - 4
+        assert watch.last == now and watch.last_window < now - 6
         assert not watch.fresh() and not watch.interrupt.is_set()
         with pytest.raises(HttpError, match='未就绪'):
             watch.admit()
@@ -458,7 +460,7 @@ def test_continuous_partial_windows_still_interrupt_and_alert_once(rig):
     with watch.task.cv:
         watch.admit()
         watch.ready = False
-        watch.last_window = watch.required_since = time.monotonic() - 6.1
+        watch.last_window = watch.required_since = time.monotonic() - 10.1
         watch.last = time.monotonic()
     assert watch.interrupt.wait(1)
     with pytest.raises(HttpError, match='未形成完整'):

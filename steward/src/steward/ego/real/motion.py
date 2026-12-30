@@ -396,15 +396,15 @@ class Motion:
             self.token = secrets.token_urlsafe(32)
             self.pending_turn = True
 
-    def begin_prepared(self, composites=None):
+    def begin_prepared(self, composites=None, *, raised_return_prompts=frozenset()):
         """A stop arriving during profile setup must also revoke the pending turn."""
         with self.lock:
             if not self.pending_turn:
                 raise HttpError(409, '任务启动已取消')
             self.pending_turn = False
-            self.begin(composites)
+            self.begin(composites, raised_return_prompts=raised_return_prompts)
 
-    def begin(self, composites=None):
+    def begin(self, composites=None, *, raised_return_prompts=frozenset()):
         """Admit one harness turn after the previous turn's requests have settled."""
         with self.lock:
             if self.closed or not self.done.is_set():
@@ -417,6 +417,7 @@ class Motion:
                 self.task.drops.start()
             self.attention_requested = False
             self.composites = composites or {}
+            self.raised_return_prompts = raised_return_prompts
             self.accepting = True
             self.operator_stop.clear()
             self.cancel.clear()
@@ -438,7 +439,8 @@ class Motion:
                 with task.cv:
                     self._reserve('wam_start', params)
                     try:
-                        op = task.start(params['max_chunks'])
+                        raised = params['prompt'].strip() in self.raised_return_prompts
+                        op = task.start(params['max_chunks'], require_raised=raised)
                         threading.Thread(target=self._drive, args=('wam_operate', params, None, lambda: False, task),
                                          kwargs={'watch': task.drops}, name='real-wam', daemon=True).start()
                     except Exception as exc:

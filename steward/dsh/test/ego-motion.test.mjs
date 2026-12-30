@@ -142,7 +142,7 @@ test('console native calls carry tool descriptions and the saved context on ever
       assert.match(JSON.stringify(request.messages), /manhattan-navigation/)
       if (step === 7) {
         const loaded = JSON.stringify(request.messages.filter(m => m.role === 'tool'))
-        assert.match(loaded, /use the right arm to pick up the tape pack from the box in the bottom center/)
+        assert.match(loaded, /use the left arm to pick up the tape pack from the box in the bottom center/)
         assert.match(loaded, /无需用完所有 chunk/)
         assert.doesNotMatch(loaded, /误入邻框很少发生/)
         assert.match(loaded, /前伸不判错框，仅在下探、夹取阶段判断错框/)
@@ -150,7 +150,7 @@ test('console native calls carry tool descriptions and the saved context on ever
         assert.match(loaded, /实际下探位置.*深入邻框.*下探或闭合.*wam_finish.*不等提起/)
         assert.match(loaded, /已提起的物体与目标物料明显不符.*wam_finish/)
         assert.match(loaded, /明确错框、错料或已抓稳.*只发 .*wam_finish.*不等收臂.*运行期间不调用 .*query_materials.*query_locations.*操作终态/)
-        assert.match(loaded, /right_arm_retracted.*right_arm_retracted_down.*核对本次头部序列和右腕/)
+        assert.match(loaded, /right_arm_retracted.*right_arm_retracted_down.*核对本次头部序列和右腕.*大件只在右臂同时收回且抬高/)
         assert.match(loaded, /抓稳一件.*wam_finish.*不等 WAM 自行开爪或入框/)
         assert.match(loaded, /结束取图.*大件用 .*monitor_wait.*head,right_wrist,third.*缺第三人称时用 .*observe_robot/)
         assert.match(loaded, /近乎竖直.*下缘仍抵在源箱沿.*未脱离/)
@@ -190,7 +190,7 @@ test('console native calls carry tool descriptions and the saved context on ever
         { name: 'navigate_to_pose', arguments: {x: 1.2, y: -0.4, heading_deg: 90, map_name: 'fixture-map', timeout_s: 20, position_tolerance_m: 0.05, heading_tolerance_deg: 2, linear_speed_m_s: .5, angular_speed_rad_s: .8} },
         { name: 'lift_move', arguments: {action: 'height', height_mm: 220, speed_rpm: 350, timeout_s: 15} },
         { name: 'skill', arguments: {name: 'factory-wam-operation'} },
-        { name: 'wam_operate', arguments: {prompt: 'use the right arm to pick up the tape pack from the box in the bottom center', max_chunks: 128} },
+        { name: 'wam_operate', arguments: {prompt: 'use the left arm to pick up the tape pack from the box in the bottom center', max_chunks: 128} },
         { name: 'arms_zero', arguments: {timeout_s: 30, speed_percent: 35} },
         { name: 'move_for_duration', arguments: {direction: 'backward', speed: .3, duration_s: 2} },
         { name: 'record_arms_position', arguments: {name: '准备', comment: '右臂靠近工作台'} },
@@ -345,7 +345,7 @@ test('console native calls carry tool descriptions and the saved context on ever
         omitted: (history.match(/image omitted to fit request image limits/g) ?? []).length }
     }),
     sourceBinClearance: transcript.first.messages.find(e => e.tool === 'skill' && e.input.name === 'factory-wam-operation')
-      .text.split('\n').filter(line => /结束取图|先看第三人称的源箱前沿|警惕下缘仍受托|看远端是否一起移动|持物后退一次/.test(line)),
+      .text.split('\n').filter(line => /收臂检查|结束取图|先看第三人称的源箱前沿|警惕下缘仍受托|看远端是否一起移动|持物后退一次/.test(line)),
     toolDefinitions: modelRequests[0].tools.map(t => t.function), requests,
     toolCalls: transcript.first.messages.filter(e => e.role === 'tool').map(e => ({ tool: e.tool, input: e.input, status: e.status })),
     gripperResult: JSON.parse(transcript.first.messages.find(e => e.tool === 'control_gripper').text),

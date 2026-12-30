@@ -18,6 +18,16 @@ from . import composite_plans
 SKILL_DIR = Path(__file__).resolve().parents[5] / 'dsh/packages/dsh-bundle-ego-real/skills'
 
 
+def wam_task_names(skills):
+    """Match recording labels and pose rules to the same operator-maintained preset table."""
+    names = {}
+    for line in skills.entries.get('factory-wam-operation', {}).get('text', '').splitlines():
+        fields = [s.strip(' `') for s in line.strip().strip('|').split('|')]
+        if len(fields) == 3 and fields[2].isdigit():
+            names[fields[1]] = fields[0]
+    return names
+
+
 class SkillCatalog:
     """Validate on connection and save; release private snapshots only while the agent is idle."""
 
@@ -91,6 +101,11 @@ class SkillCatalog:
         finally:
             temporary.unlink(missing_ok=True)
         return dict(entry)
+
+    @property
+    def raised_return_prompts(self):
+        """Freeze the large-item presets for one turn, including edits saved in the console."""
+        return frozenset(prompt for prompt, name in wam_task_names(self).items() if name.startswith('抓取大件'))
 
     def summaries(self):
         """Return only discovery metadata; full instruction text is fetched on expansion."""
