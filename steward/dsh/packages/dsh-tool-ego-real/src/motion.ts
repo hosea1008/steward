@@ -219,7 +219,7 @@ function registerMonitoring(ctx: Context, monitor: EgoMonitoring, config: Config
     name: 'detect_drops',
     description: 'On object_dropped or review_event_id call detect_drops(live=true) once. Use current views to check whether anything fell and where it landed. Use joint_motion for recent joint travel. Paused is terminal, do not repeat wam_status or wam_finish. Do not reconstruct the timing. Normal release and false alarms are possible. Reviewing the latest event clears its flag without resuming motion.',
     parameters: {
-      live: { type: 'boolean', description: 'Use true for current third, head and right wrist views with WAM state. False or omitted returns archived detector frames for diagnostics.' },
+      live: { type: 'boolean', description: 'Use true for current third, head and grasp-side wrist views with WAM state. False or omitted returns archived detector frames for diagnostics.' },
       event_id: { type: 'integer', description: 'Optional object_dropped event id from this turn. Defaults to the latest detection.' },
     }, output: observationOutput, execute: async (args, exec) =>
       serializeViews(ctx, await monitor('detect_drops', args, exec.signal), true),
@@ -248,7 +248,7 @@ function registerMonitoring(ctx: Context, monitor: EgoMonitoring, config: Config
     parameters: {}, output, execute: async (_, exec) => json(await monitor('monitor_status', {}, exec.signal)),
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'monitor_wait', description: 'Wait for an event, WAM exit or timeout. Waiting alone does not stop WAM.' + dropHint + ' Check head and wrist images on right_arm_retracted or right_arm_retracted_down (raised, level, upward or downward return, excluding the zero pose). Judge wrong-bin attempts only during descent or grasp. During approach, gripper_closing can be a width adjustment. For a clear wrong-bin grasp attempt, wrong item lifted or secure grasp, call wam_finish immediately before investigation. Do not wait for retraction or release. Check operation.state before further motion. Paused is terminal and does not by itself confirm physical rest.',
+    name: 'monitor_wait', description: 'Wait for an event, WAM exit or timeout. Waiting alone does not stop WAM.' + dropHint + ' Use head and the wrist matching operation.arm. Check left_arm_retracted, left_arm_retracted_down or the corresponding right_arm events. Large items require a raised return. Judge wrong-bin attempts only during descent or grasp. During approach, gripper_closing can be a width adjustment. For a clear wrong-bin grasp attempt, wrong item lifted or secure grasp, finish WAM immediately. A confirmed placement branch also finishes WAM. Do not wait for retraction or release. Check operation.state before further motion. Paused is terminal and does not by itself confirm physical rest.',
     parameters: {
       ...armViews,
       operation_id: { type: 'string', description: 'Required while WAM is active. Use the current wam_start ID.' },

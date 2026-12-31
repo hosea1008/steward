@@ -80,10 +80,11 @@ def robot(monkeypatch, tmp_path):
                 return dict(state='succeeded', arrival_confirmed=r.mode != 'arrival')
             if tool == 'control_gripper':
                 assert r.lift_closed.is_set() and r.arm_closed.is_set()
-                assert args == {'side': 'right', 'action': 'open'}
+                side = getattr(r, 'release_side', 'right')
+                assert args == {'side': side, 'action': 'open'}
                 if r.mode == 'after_open':
                     r.gone.set()
-                return dict(state='succeeded', action='open', commanded_sides=[] if r.mode == 'open' else ['right'])
+                return dict(state='succeeded', action='open', commanded_sides=[] if r.mode == 'open' else [side])
             assert tool == 'arms_zero' and r.calls[-2] == 'control_gripper'
             assert args == dict(timeout_s=30, speed_percent=50, open_grippers=False)
             return dict(state='succeeded', arrival_confirmed=r.mode != 'zero')
@@ -99,8 +100,10 @@ def robot(monkeypatch, tmp_path):
         r.motion.close()
 
 
-@pytest.mark.parametrize('size,pose', [('small', '右臂下放小物体姿态'), ('large', '右臂下放大物体姿态')])
+@pytest.mark.parametrize('size,pose', [('small', '右臂下放小物体姿态'), ('large', '右臂下放大物体姿态'),
+                                       ('left_small', '左臂下放小物体姿态')])
 def test_join_before_open_then_zero(robot, size, pose):
+    robot.release_side = 'left' if size == 'left_small' else 'right'
     result = robot.motion.execute(composite.TOOL, {'name': f'place_{size}_in_bin'})
     assert result['state'] == 'succeeded', result
     assert result['release_verified'] is False

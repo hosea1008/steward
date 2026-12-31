@@ -107,6 +107,12 @@ class SkillCatalog:
         """Freeze the large-item presets for one turn, including edits saved in the console."""
         return frozenset(prompt for prompt, name in wam_task_names(self).items() if name.startswith('抓取大件'))
 
+    @property
+    def left_arm_prompts(self):
+        """Use the operator's explicit grasp-side instruction, never an inventory label."""
+        return frozenset(prompt for prompt in wam_task_names(self)
+                         if prompt.casefold().startswith('use the left arm '))
+
     def summaries(self):
         """Return only discovery metadata; full instruction text is fetched on expansion."""
         return [{key: entry[key] for key in ('name', 'description', 'revision')} for entry in self.entries.values()]

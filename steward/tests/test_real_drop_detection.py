@@ -269,8 +269,10 @@ def test_held_retreat_stops_at_detection_and_requires_stop_write(rig, ack):
     assert not alarms
 
 
-def test_live_review_only_acknowledges_after_reading_current_views(rig):
+@pytest.mark.parametrize('side', ['right', 'left'])
+def test_live_review_only_acknowledges_after_reading_current_views(rig, side):
     motion, watch, _ = rig
+    watch.task.start(4, arm=side)
     fake_camera(watch)
     with watch.task.cv:
         watch.admit()
@@ -281,7 +283,7 @@ def test_live_review_only_acknowledges_after_reading_current_views(rig):
     with pytest.raises(HttpError, match='画面'):
         motion.monitor('detect_drops', dict(live=True))
     assert watch.unread == event_id
-    cameras = ['third', 'head', 'right_wrist']
+    cameras = ['third', 'head', side + '_wrist']
     motion.frames.update_health(dict.fromkeys(cameras, True))
     for camera in cameras:
         motion.frames.received(camera, jpeg(110))

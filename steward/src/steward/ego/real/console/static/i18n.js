@@ -77,6 +77,8 @@ export const zh = Object.freeze({
   chunk_completed: '已完成一个 chunk', wam_ended: 'WAM 已结束', inspection_due: '到达检查时间',
   left: '左侧', right: '右侧',
   gripper_opening: '夹爪张开中', gripper_closing: '夹爪闭合中', commanded: '指令', measured: '实测',
+  left_arm_retracted: '左臂已收回，请判断持物',
+  left_arm_retracted_down: '左臂收回朝下，请判断持物',
   right_arm_retracted: '右臂已收回，请判断持物',
   right_arm_retracted_down: '右臂收回朝下，请判断持物',
   observer_unavailable: '观测不可用', no_progress: '长时间无进展', visual: '视觉判断',

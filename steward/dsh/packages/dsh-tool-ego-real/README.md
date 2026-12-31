@@ -75,13 +75,13 @@ Task context is managed by the [console](../../../src/steward/ego/real/console/R
 
 真机控制台通过 provider 配置 `monitoring: true` 开启可选的 `ctx.ego.monitoring`。新增操作先在 `@steward/dsh-ego` 的 `MonitorRequests` 声明参数，再在 [motion.ts](src/motion.ts) 的 `registerMonitoring` 注册工具。provider 将操作名、参数和取消信号转交给私有 `/monitor`。Python [monitoring.py](../../../src/steward/ego/real/monitoring.py) 管理任务内的事件、策略和观察线程，`TOOLS` 列表供页面展示。模型工具、运行时校验、页面文案、模拟设备测试和会话快照需同步更新。
 
-配置启用 `dropDetection` 时，`detect_drops(live=true)` 经 `ctx.ego.monitoring` 一次读取当前第三人称、头部和右腕画面，供 Agent 判断是否掉落及落点。省略 `live` 或设为 `false` 可查看最多五张检测器触发帧。省略 `event_id` 时读取最近一次事件。检测与暂停由运行时自动执行，工具只供复核。见[第三人称掉落检测](../../../src/steward/ego/real/console/README.md#第三人称掉落检测)。
+配置启用 `dropDetection` 时，`detect_drops(live=true)` 经 `ctx.ego.monitoring` 一次读取当前第三人称、头部和持物侧腕相机画面，供 Agent 判断是否掉落及落点。省略 `live` 或设为 `false` 可查看最多五张检测器触发帧。省略 `event_id` 时读取最近一次事件。检测与暂停由运行时自动执行，工具只供复核。见[第三人称掉落检测](../../../src/steward/ego/real/console/README.md#第三人称掉落检测)。
 
 `observe_robot` 和 `analyze_scene` 共用相机选择和回看参数。传 `lookback_s` 指定距当前的秒数，或传本轮的 `event_id` 与可选的 `offset_s`。两者都不传时读取最新画面。可选的 `third` 是本会话固定的外部机位，也可在 `monitor_wait` 和 `monitor_manage` 中指定。各路实际缓存范围由 `monitor_capabilities.lookback_ranges` 提供。历史画面只反映采样时的情况。
 
 `observe_robot` 和 `monitor_wait` 共用 `ctx.ego.monitoring` 的姿态选项。传 `include_arm_state: true` 获取只读关节反馈与空间描述，传 `include_arm_render: true` 附上同一采样的四视图骨架。请求姿态时仅在显式指定 `cameras` 后附上实拍画面。DSH attachments 保存最多四张当前相机图和一张骨架图。`monitor_wait` 指定 WAM 操作 ID 和头部相机时可在前面附加最多三张头部历史图，总计最多八张。图片顺序与 `frames` 一致，历史图标有 `kind=history`。仅请求状态无需图像输入能力。字段、坐标及限制见[实时双臂姿态](../../../src/steward/ego/real/console/README.md#实时双臂姿态)。
 
-主 Agent 在同一回合中消费事件。`right_arm_retracted` 和 `right_arm_retracted_down` 都提醒主 Agent 立即检查头部和右腕画面，确认抓稳后请求结束 WAM。姿态事件不证明抓取成功，不直接控制设备。操作 ID 仅对当前回合的当前操作有效。`wam_start` 复用同步工具的参数、驱动校验和运动互斥锁。启动请求返回之后，异步操作由当前回合持有。停止策略和视觉后端配置见[真机控制台](../../../src/steward/ego/real/console/README.md#任务监控)。
+主 Agent 在同一回合中消费事件。`left_arm_retracted`、`right_arm_retracted` 及各自的 `_down` 事件提醒主 Agent 立即检查头部和同侧腕相机画面，确认抓稳后请求结束 WAM。姿态事件不证明抓取成功，不直接控制设备。操作 ID 仅对当前回合的当前操作有效。`wam_start` 复用同步工具的参数、驱动校验和运动互斥锁。启动请求返回之后，异步操作由当前回合持有。停止策略和视觉后端配置见[真机控制台](../../../src/steward/ego/real/console/README.md#任务监控)。
 
 ## WAM 和双臂归零
 

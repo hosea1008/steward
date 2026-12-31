@@ -29,7 +29,8 @@ def robot(tmp_path, monkeypatch):
     motion.poses = SimpleNamespace(both_open=lambda: r.opened, select=lambda: dict(arms=arms),
                                    joint_motion=lambda: dict(age_ms=0, arms=arms))
     motion.prepare_turn()
-    motion.begin_prepared(catalog.composites, raised_return_prompts=catalog.raised_return_prompts)
+    motion.begin_prepared(catalog.composites, raised_return_prompts=catalog.raised_return_prompts,
+                          left_arm_prompts=catalog.left_arm_prompts)
     motion.task._spawn = lambda *a: None
     monkeypatch.setattr(arm_restore, 'load', lambda *a: {})
     map_name = config['navigation']['map']
@@ -83,7 +84,7 @@ def robot(tmp_path, monkeypatch):
             return dict(ok, feedback=dict(height=r.height, speed_rpm=0, fault_bits=0))
         if tool == 'control_gripper':
             r.opened = r.mode != 'closed'
-            return dict(ok, commanded_sides=['right'], action='open')
+            return dict(ok, commanded_sides=[args['side']], action='open')
         assert tool == 'load_arms_position'
         return dict(ok, arrival_confirmed=True)
 
@@ -256,3 +257,24 @@ def test_large_item_rule_applies_to_individual_and_sequential_wam_calls(robot):
     assert first['state'] == 'awaiting_review' and m.task.arm_return.require_raised
     second = robot.choose(first)
     assert second['state'] == 'awaiting_review' and not m.task.arm_return.require_raised
+
+
+def test_alternating_grasp_sides_select_wrist_and_only_offer_matching_release(robot):
+    m = robot.m
+    tape = dict(ITEM, prompt=next(iter(m.left_arm_prompts)))
+    first = robot.run(items=[ITEM, tape, ITEM])
+    assert first['choices'] == ['small', 'large']
+    second = robot.choose(first)
+    assert second['operation']['arm'] == 'left' and second['choices'] == ['left_small']
+    assert m.task.policy['cameras'] == 'head,left_wrist,third'
+    assert m.task.drop_arm == 'left' and not m.task.arm_return.require_raised
+    with pytest.raises(HttpError):
+        robot.choose(second)
+    assert robot.calls.count('control_gripper') == 1
+    third = robot.run(review_id=second['review_id'], choice='left_small')
+    assert third['operation']['arm'] == 'right' and third['choices'] == ['small', 'large']
+    assert m.task.policy['cameras'] == 'head,right_wrist,third'
+    release = next(step['result'] for step in third['steps'] if step['tool'] == 'place_left_small_in_bin')
+    assert release['steps'][1]['arguments']['name'] == '左臂下放小物体姿态'
+    assert release['steps'][2]['arguments'] == dict(side='left', action='open')
+    assert robot.choose(third)['completed_items'] == 3

@@ -26,7 +26,7 @@ RETURN_LEVEL_DEG = 10
 RETURN_ZERO_DEG = 1
 
 
-class _RightArmReturn:
+class _ArmReturn:
     """Detect one sustained return per reach, using distinct measured samples."""
 
     def __init__(self, started_at, *, require_raised=False):
@@ -36,20 +36,20 @@ class _RightArmReturn:
         self.armed = False
         self.reported = False
 
-    def update(self, timestamp, right):
+    def update(self, timestamp, arm):
         if timestamp <= self.last:
             return False
         if timestamp - self.last > POSE_MAX_AGE_S:
             self.since = None
         self.last = timestamp
-        labels = right['labels']
+        labels = arm['labels']
         # After the first alert, require a full new reach to avoid wrist oscillation.
         if 'extended' in labels or (not self.reported and 'retracted' not in labels):
             self.armed = True
         # The Piper zero pose is both retracted and almost level (about +5°).
-        at_zero = all(abs(joint) <= RETURN_ZERO_DEG for joint in right['joints_deg'])
+        at_zero = all(abs(joint) <= RETURN_ZERO_DEG for joint in arm['joints_deg'])
         eligible = 'raised' in labels or (not self.require_raised and (
-            abs(right['elevation_deg']) <= RETURN_LEVEL_DEG or 'pointing_up' in labels or 'pointing_down' in labels))
+            abs(arm['elevation_deg']) <= RETURN_LEVEL_DEG or 'pointing_up' in labels or 'pointing_down' in labels))
         if not self.armed or 'retracted' not in labels or at_zero or not eligible:
             self.since = None
             return False
@@ -98,6 +98,7 @@ class Task:
         self.revision = 0
         self.workers = []
         self.operation = None
+        self.drop_arm = 'right'
         self.review = None
         self.head_since = None
         self.grasp_started = False
@@ -191,7 +192,7 @@ class Task:
             self.wake_attention = policy['wake_attention']
             self._spawn(self._timer, self.revision, policy)
             if self.poses is not None:
-                self._spawn(self._right_arm, self.revision, policy)
+                self._spawn(self._arm_return, self.revision, policy)
             if policy['gripper']:
                 self._spawn(self._grippers, self.revision, policy)
             self._publish('monitor_started', 'PROGRESS')
@@ -261,7 +262,7 @@ class Task:
         finally:
             self.analysis.release()
 
-    def _right_arm(self, revision, policy):
+    def _arm_return(self, revision, policy):
         """Read the shared pose cache. A return wakes the agent without stopping WAM."""
         while True:
             with self.cv:
@@ -270,23 +271,25 @@ class Task:
                 if not self.operation or self.operation['state'] != 'running':
                     self.cv.wait()
                     continue
+                side = self.operation['arm']
+                source = f'_{side}_arm'
                 try:
                     pose = self.poses.select()
                 except HttpError as exc:
                     self.arm_return.since = None
-                    if '_right_arm' not in self.observer_errors:
+                    if source not in self.observer_errors:
                         self._publish('observer_unavailable', 'DECISION_REQUIRED',
-                                      source='_right_arm', error=str(exc), status='unknown')
-                    self.observer_errors['_right_arm'] = str(exc)
+                                      source=source, error=str(exc), status='unknown')
+                    self.observer_errors[source] = str(exc)
                 else:
-                    self.observer_errors.pop('_right_arm', None)
-                    right = pose['arms']['right']
-                    if self.arm_return.update(pose['received_at'], right):
+                    self.observer_errors.pop(source, None)
+                    arm = pose['arms'][side]
+                    if self.arm_return.update(pose['received_at'], arm):
                         self.grasp_started = True
-                        kind = 'right_arm_retracted_down' if 'pointing_down' in right['labels'] else 'right_arm_retracted'
-                        self._publish(kind, 'DECISION_REQUIRED',
-                                      forward_mm=right['forward_mm'], elevation_deg=right['elevation_deg'],
-                                      gripper_mm=right['gripper_mm'], received_at=pose['received_at'])
+                        kind = f'{side}_arm_retracted' + ('_down' if 'pointing_down' in arm['labels'] else '')
+                        self._publish(kind, 'DECISION_REQUIRED', side=side,
+                                      forward_mm=arm['forward_mm'], elevation_deg=arm['elevation_deg'],
+                                      gripper_mm=arm['gripper_mm'], received_at=pose['received_at'])
                 self.cv.wait(.05)
 
     def _grippers(self, revision, policy):
@@ -322,11 +325,14 @@ class Task:
                 self.progress_at = changed = now
             self.last_change[key] = (mm, current, changed)
 
-    def start(self, budget, *, require_raised=False):
+    def start(self, budget, *, arm='right', require_raised=False):
         with self.cv:
             self._check()
             self.finish = threading.Event()
-            self.operation = dict(state='running', task_id=self.id, operation_id=secrets.token_hex(10),
+            self.drop_arm = arm
+            for key in ('_left_arm', '_right_arm'):
+                self.observer_errors.pop(key, None)
+            self.operation = dict(state='running', arm=arm, task_id=self.id, operation_id=secrets.token_hex(10),
                                   completed_chunks=0, max_chunks=budget, task_success='unknown')
             self.pending = {k: e for k, e in self.pending.items()
                             if k[0] in ('observer_unavailable', 'object_dropped', 'drop_detector_unavailable')}
@@ -334,7 +340,7 @@ class Task:
             self.progress_at = time.monotonic()
             self.head_since = self.progress_at
             self.grasp_started = False
-            self.arm_return = _RightArmReturn(time.time(), require_raised=require_raised)
+            self.arm_return = _ArmReturn(time.time(), require_raised=require_raised)
             self._publish('wam_started', 'PROGRESS')
             self.cv.notify_all()
             return self.operation.copy()
@@ -544,7 +550,8 @@ class Task:
         with self.cv:
             if self.operation:
                 result['operation'] = self.operation.copy()
-        self._observe({'cameras': 'third,head,right_wrist'}, result)
+            wrist = self.drop_arm + '_wrist'
+        self._observe({'cameras': 'third,head,' + wrist}, result)
         for frame in result['frames']:
             frame['kind'] = 'current'
         if self.poses:
@@ -593,7 +600,8 @@ class Task:
                         wait_head_history=dict(max_frames=3, window_s=observation.WAIT_WINDOW_S),
                         triggers=['interval', 'gripper', 'no_progress', 'visual', 'wam_ended']
                                  + (['object_dropped', 'drop_detector_unavailable'] if self.drops else [])
-                                 + (['right_arm_retracted', 'right_arm_retracted_down'] if self.poses is not None else []),
+                                 + ([f'{side}_arm_retracted{suffix}' for side in ('right', 'left')
+                                     for suffix in ('', '_down')] if self.poses is not None else []),
                         finish='script_stop' if self.config['wam']['adapter'] == 'veomni-script' else 'web_stop',
                         levels=LEVELS)
         raise HttpError(400, '未知监控工具')

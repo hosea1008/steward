@@ -396,15 +396,15 @@ class Motion:
             self.token = secrets.token_urlsafe(32)
             self.pending_turn = True
 
-    def begin_prepared(self, composites=None, *, raised_return_prompts=frozenset()):
+    def begin_prepared(self, composites=None, *, raised_return_prompts=frozenset(), left_arm_prompts=frozenset()):
         """A stop arriving during profile setup must also revoke the pending turn."""
         with self.lock:
             if not self.pending_turn:
                 raise HttpError(409, '任务启动已取消')
             self.pending_turn = False
-            self.begin(composites, raised_return_prompts=raised_return_prompts)
+            self.begin(composites, raised_return_prompts=raised_return_prompts, left_arm_prompts=left_arm_prompts)
 
-    def begin(self, composites=None, *, raised_return_prompts=frozenset()):
+    def begin(self, composites=None, *, raised_return_prompts=frozenset(), left_arm_prompts=frozenset()):
         """Admit one harness turn after the previous turn's requests have settled."""
         with self.lock:
             if self.closed or not self.done.is_set():
@@ -418,9 +418,14 @@ class Motion:
             self.attention_requested = False
             self.composites = composites or {}
             self.raised_return_prompts = raised_return_prompts
+            self.left_arm_prompts = left_arm_prompts
             self.accepting = True
             self.operator_stop.clear()
             self.cancel.clear()
+
+    def wam_arm(self, prompt):
+        """Resolve the wrist and return detector from this turn's preset snapshot."""
+        return 'left' if prompt.strip() in self.left_arm_prompts else 'right'
 
     def monitor(self, tool, args, peer_gone=lambda: False):
         """Pin a tool request to its originating task, including pending vision requests."""
@@ -440,7 +445,7 @@ class Motion:
                     self._reserve('wam_start', params)
                     try:
                         raised = params['prompt'].strip() in self.raised_return_prompts
-                        op = task.start(params['max_chunks'], require_raised=raised)
+                        op = task.start(params['max_chunks'], arm=self.wam_arm(params['prompt']), require_raised=raised)
                         threading.Thread(target=self._drive, args=('wam_operate', params, None, lambda: False, task),
                                          kwargs={'watch': task.drops}, name='real-wam', daemon=True).start()
                     except Exception as exc:
@@ -506,6 +511,12 @@ class Motion:
             if self.task is not owner or owner is not turn or peer_gone():
                 raise HttpError(409, '所属任务已结束')
             self._reserve(tool, args, empty_move=empty_move)
+            if owner:
+                with owner.cv:
+                    if tool == 'wam_operate':
+                        owner.drop_arm = self.wam_arm(args['prompt'])
+                    elif tool == composite.TOOL and (side := composite.release_side(target[0])):
+                        owner.drop_arm = side
         return self._drive(tool, args, target, peer_gone, watch=owner.drops if owner else None,
                            transfer=transfer, in_flow=in_flow)
 

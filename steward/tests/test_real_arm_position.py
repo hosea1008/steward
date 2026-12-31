@@ -213,3 +213,26 @@ def test_list_reports_malformed_and_mismatched_records_without_exposing_other_ro
         assert m.last_result is None
     finally:
         m.close()
+
+
+def test_offline_mirror_installs_a_loadable_pose_and_cannot_replace_it(tmp_path):
+    import runpy
+    from steward.ego.real.drivers import arm_restore
+
+    mirror = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/mirror_small_placement.py'))
+    cfg = config()
+    right = [68000, 134000, -49000, 26000, 5000, -25000]
+    original = fake_capture({a['id']: a['device'] for a in cfg['arms']}, None)
+    original['arms']['right']['joint_angles_mdeg'] = right
+    original['arms']['left']['joint_angles_mdeg'] = [0]*6
+    pose.publish(tmp_path, dict(original, version=1, robot_id=cfg['id'], model=cfg['model'],
+                                name=mirror['SOURCE'], comment='fixture'), lambda: False)
+    generate = mirror['generate']
+    result = generate(cfg, tmp_path)
+    assert result['derived_from'] == mirror['SOURCE']
+    assert 'motors' not in result['arms']['left']
+    assert arm_restore.load(cfg, tmp_path, mirror['TARGET']) == {
+        'left': [-68000, 134000, -49000, -26000, 5000, 25000], 'right': [0]*6}
+    assert arm_restore.list_positions(cfg, tmp_path, lambda: False)['count'] == 2
+    with pytest.raises(FileExistsError):
+        generate(cfg, tmp_path)

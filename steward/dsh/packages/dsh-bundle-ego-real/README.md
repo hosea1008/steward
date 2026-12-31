@@ -42,7 +42,7 @@ steps:
 
 以 [连续执行与决策](skills/composite-skills/SKILL.md#连续执行与决策) 为例。添加 `for_each: items` 后，`steps` 按传入顺序逐行执行。用 `skill` 引用同一文件中的普通固定动作或移动组合。引用可先于定义，不能引用迭代组合或带图像的组合。固定动作只填名称。移动的四个目标参数各用一个 `$字段名` 绑定。调用者只能提供这些字段和可选的 `label`、`repeat`，展开最多 50 项。运行前校验全部行，执行每个子组合前加载它引用的姿态和现场数据。
 
-可把 `monitor_manage` 与一个子组合放在同一个 `parallel` 里。需要 WAM 时先声明监控目标，再以 `wam_start` 和 `agent_review` 结尾。监控的 `goal`、WAM 的 `prompt` 和 `max_chunks` 也用字段引用。用 `choices` 把每个决策名映射到固定动作组合。每次启动 WAM 后交回主 Agent 观察，收到当前编号和选择后才执行分支。无需 WAM 的流程可以只按顺序调用子组合。
+可把 `monitor_manage` 与一个子组合放在同一个 `parallel` 里。需要 WAM 时先声明监控目标，再以 `wam_start` 和 `agent_review` 结尾。监控的 `goal`、WAM 的 `prompt` 和 `max_chunks` 也用字段引用。用 `choices` 把每个决策名映射到固定动作组合。每次启动 WAM 后交回主 Agent 观察，收到当前编号和选择后才执行分支。仅打开单侧夹爪的组合只对匹配的抓取侧开放，运行时在返回和接受选择时检查同一份可用分支列表。无需 WAM 的流程可以只按顺序调用子组合。
 
 `overlap: return_and_retreat` 仅适用于首个子组合为移动的流程。移动声明的库位半径最多 1 m，直退速度最多 0.2 m/s，持续时间最多 1.5 秒。仅当选中分支末尾依次单独开爪、双臂归零并保持夹爪目标时，归零才能与下一项直退重叠。具体触发和停止条件见[控制台说明](../../../src/steward/ego/real/console/README.md#连续取料)。
 

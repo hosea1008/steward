@@ -150,7 +150,7 @@ test('console native calls carry tool descriptions and the saved context on ever
         assert.match(loaded, /实际下探位置.*深入邻框.*下探或闭合.*wam_finish.*不等提起/)
         assert.match(loaded, /已提起的物体与目标物料明显不符.*wam_finish/)
         assert.match(loaded, /明确错框、错料或已抓稳.*只发 .*wam_finish.*不等收臂.*运行期间不调用 .*query_materials.*query_locations.*操作终态/)
-        assert.match(loaded, /right_arm_retracted.*right_arm_retracted_down.*核对本次头部序列和右腕.*大件只在右臂同时收回且抬高/)
+        assert.match(loaded, /left_arm_retracted.*left_arm_retracted_down.*right_arm_retracted.*right_arm_retracted_down.*核对本次头部序列和同侧腕.*大件只在右臂同时收回且抬高/)
         assert.match(loaded, /抓稳一件.*wam_finish.*不等 WAM 自行开爪或入框/)
         assert.match(loaded, /结束取图.*大件用 .*monitor_wait.*head,right_wrist,third.*缺第三人称时用 .*observe_robot/)
         assert.match(loaded, /近乎竖直.*下缘仍抵在源箱沿.*未脱离/)
@@ -249,6 +249,7 @@ test('console native calls carry tool descriptions and the saved context on ever
         assert.match(skill, /移动到目标位置.*name: move_to_target.*if_within_location_m: 1.*move_for_duration.*speed: 0\.2, duration_s: 1\.5.*manhattan_navigation.*height_mm: \$height_mm/s)
         assert.match(skill, /起终朝向差不超过 5°.*自动横移.*0\.3 m\/s.*遇阻停止/)
         assert.match(skill, /observe_collection_bin.*左臂观察采集框.*observe_robot.*left_wrist.*observe_nearby_floor.*左臂观察采集框附近地面/s)
+        assert.match(skill, /place_left_small_in_bin.*左臂下放小物体姿态.*side: left.*left_small: place_left_small_in_bin/s)
         assert.match(skill, /右臂下放小物体姿态/)
         assert.match(skill, /右臂下放大物体姿态/)
       }

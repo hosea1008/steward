@@ -26,7 +26,7 @@ class Review:
     operation_id: str
     rows: tuple
     index: int
-    flow: Flow
+    choices: dict
 
 
 def _leaf(plans, name):
@@ -186,9 +186,9 @@ def run(motion, task, args, flow, validate, peer_gone):
             review = task.review
         choice = args.get('choice')
         if (not review or review.name != name or args.get('review_id') != review.operation_id
-                or not isinstance(choice, str) or choice not in review.flow.choices):
+                or not isinstance(choice, str) or choice not in review.choices):
             raise HttpError(409, '决策编号过期或分支无效，未执行动作')
-        rows, index, branch = review.rows, review.index, flow.choices[choice]
+        rows, index, branch = review.rows, review.index, review.choices[choice]
         with task.cv:
             if task.review is not review:
                 raise HttpError(409, '决策已被中断，请复核现场')
@@ -209,8 +209,11 @@ def run(motion, task, args, flow, validate, peer_gone):
             extra['drop_detection'] = task.drops.status()
         return dict(name=name, state=state, steps=steps, completed_items=index, total_items=len(rows), **extra)
 
-    def prepare(goal):
-        cameras = ','.join(k for k in ('head', 'right_wrist', 'third') if k in task.frames.history)
+    def prepare(goal, row):
+        # During an overlapping transfer this is already the next item's monitor.
+        prompt = rows[row][1][-1][1].get('prompt', '')
+        wrist = motion.wam_arm(prompt) + '_wrist'
+        cameras = ','.join(k for k in ('head', wrist, 'third') if k in task.frames.history)
         task.manage(dict(action='update' if task.policy else 'start', goal=goal, cameras=cameras,
                          provider='events', gripper=True, wake_attention=True))
 
@@ -220,7 +223,7 @@ def run(motion, task, args, flow, validate, peer_gone):
             return motion._execute(composite.TOOL, request, peer_gone, transfer=transfer, in_flow=True)
         # Monitor setup owns no actuator. Join before a WAM worker can be started.
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix='composite-monitor') as pool:
-            pending = pool.submit(prepare, goal)
+            pending = pool.submit(prepare, goal, index + (1 if transfer else 0))
             result = motion._execute(composite.TOOL, request, peer_gone, transfer=transfer, in_flow=True)
             try:
                 pending.result()
@@ -254,9 +257,14 @@ def run(motion, task, args, flow, validate, peer_gone):
                     if not record(child, result):
                         return report(result['state'], error=result.get('error') or '子组合已中断')
                 elif goal:
-                    prepare(goal)
+                    prepare(goal, index)
                     record('monitor_manage', dict(state='succeeded', goal=goal))
                 else:
+                    side = motion.wam_arm(params['prompt'])
+                    choices = {k: child_name for k, child_name in flow.choices.items()
+                               if composite.release_side(motion.composites[child_name]) in (None, side)}
+                    if not choices:
+                        raise HttpError(409, '没有与抓取侧匹配的决策分支，未启动 WAM')
                     op = motion.monitor('wam_start', params, peer_gone)
                     key = op['operation_id']
                     with task.cv:
@@ -265,10 +273,10 @@ def run(motion, task, args, flow, validate, peer_gone):
                         except HttpError:
                             task.finish.set()
                             raise
-                        task.review = Review(name, key, rows, index, flow)
+                        task.review = Review(name, key, rows, index, choices)
                     steps.append(dict(tool='wam_start', item=index+1, result=op))
                     return report('awaiting_review', item=index+1, label=label, operation=op, review_id=key,
-                                  choices=list(flow.choices), next_tool='monitor_wait')
+                                  choices=list(choices), next_tool='monitor_wait')
             skip_first = False
             index += 1
         return report('succeeded')

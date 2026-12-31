@@ -10,7 +10,7 @@ from steward.ego.real import arm_pose, observation
 from steward.ego.real.console import service
 from steward.ego.real.console.config import DEFAULT_CONFIG_DIR, load_configs
 from steward.ego.real.console.server import make_server
-from steward.ego.real.monitoring import Task, _RightArmReturn
+from steward.ego.real.monitoring import Task, _ArmReturn
 from steward.ego.real.motion import Motion
 from steward.net import HttpError, JsonServer, call
 
@@ -258,7 +258,7 @@ def _arm_sample(labels, angle=0):
 
 
 def test_arm_return_excludes_zero_and_unraised_oblique_poses_without_consuming_the_reach():
-    detector = _RightArmReturn(10)
+    detector = _ArmReturn(10)
     zero = arm_pose.posture(config()['arm_pose'], 'right', ([0] * 6, 80))
     assert 'retracted' in zero['labels'] and abs(zero['elevation_deg']) <= 10
     assert not detector.update(10.1, _arm_sample(['extended']))
@@ -276,7 +276,7 @@ def test_arm_return_excludes_zero_and_unraised_oblique_poses_without_consuming_t
 
 @pytest.mark.parametrize('extra,angle', [([], 0), (['pointing_down'], -35), (['pointing_up'], 40)])
 def test_large_return_requires_continuous_height_regardless_of_wrist_pitch(extra, angle):
-    detector = _RightArmReturn(10, require_raised=True)
+    detector = _ArmReturn(10, require_raised=True)
     low = _arm_sample(['retracted', *extra], angle)
     high = _arm_sample(['retracted', 'raised', *extra], angle)
     assert not detector.update(10.1, _arm_sample(['extended', 'raised']))
@@ -291,7 +291,7 @@ def test_large_return_requires_continuous_height_regardless_of_wrist_pitch(extra
 
 
 def test_arm_return_requires_a_reach_and_fresh_sustained_samples():
-    detector = _RightArmReturn(10)
+    detector = _ArmReturn(10)
     down = _arm_sample(['retracted', 'pointing_down'], -36)
     extended = _arm_sample(['extended'])
     assert not detector.update(9, extended)
@@ -319,7 +319,10 @@ def test_arm_return_requires_a_reach_and_fresh_sustained_samples():
     (['retracted', 'raised'], 20, 'right_arm_retracted'),
     (['retracted', 'pointing_up'], 40, 'right_arm_retracted'),
 ])
-def test_right_arm_return_wakes_camera_wait_after_feedback_recovers_without_stopping_wam(labels, angle, kind):
+@pytest.mark.parametrize('side', ['left', 'right'])
+def test_active_arm_return_wakes_camera_wait_after_feedback_recovers_without_stopping_wam(labels, angle, kind, side):
+    kind = kind.replace('right', side)
+    wrist = side + '_wrist'
     with task_fixture() as task:
         def query(tool, **args):
             return task.query(tool, args, lambda: False)
@@ -338,24 +341,25 @@ def test_right_arm_return_wakes_camera_wait_after_feedback_recovers_without_stop
         task.poses = Poses()
         assert kind in query('monitor_capabilities')['triggers']
         task.manage(dict(POLICY, wake_attention=False, interval_s=60))
-        op = task.start(4)
+        op = task.start(4, arm=side)
         args = dict(operation_id=op['operation_id'], timeout_s=2)
         error = query('monitor_wait', **args)
         assert error['events'][0]['kind'] == 'observer_unavailable'
-        assert '_right_arm' in error['observer_errors']
+        assert f'_{side}_arm' in error['observer_errors']
         with task.cv:
             start = time.time()
             for delta, sample in [(0, ['extended']), (.1, labels), (.36, labels)]:
-                right = _arm_sample(sample, angle)
-                task.poses.frames.append(dict(received_at=start+delta, arms=dict(right=right)))
-            task.frames.update_health({'head': True, 'right_wrist': True})
-            for cam in ('head', 'right_wrist'):
+                arms = {other: _arm_sample(['retracted']) for other in ('left', 'right')}
+                arms[side] = _arm_sample(sample, angle)
+                task.poses.frames.append(dict(received_at=start+delta, arms=arms))
+            task.frames.update_health({'head': True, wrist: True})
+            for cam in ('head', wrist):
                 task.frames.received(cam, b'image')
-        result = query('monitor_wait', **args, cameras='head,right_wrist')
-        assert [f['camera'] for f in result['frames']] == ['head', 'right_wrist']
+        result = query('monitor_wait', **args, cameras='head,' + wrist)
+        assert [f['camera'] for f in result['frames']] == ['head', wrist]
         assert 'observer_errors' not in result and result['reason'] == 'event'
         event, = result['events']
-        assert event['kind'] == kind and event['level'] == 'DECISION_REQUIRED'
+        assert event['side'] == side and event['kind'] == kind and event['level'] == 'DECISION_REQUIRED'
         assert event['elevation_deg'] == angle
         assert event['gripper_mm'] == 3.4 and result['operation']['state'] == 'running'
         assert not task.finish.is_set() and not task.cancel.is_set()

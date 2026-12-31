@@ -169,6 +169,15 @@ class Transfer:
     plan: tuple
 
 
+def release_side(stages):
+    """Return the release wrist for a fixed, single-sided placement."""
+    if isinstance(stages, Travel):
+        return None
+    sides = {args['side'] for stage in stages for tool, args in stage
+             if tool == 'control_gripper' and args['action'] == 'open'}
+    return next(iter(sides)) if len(sides) == 1 and 'both' not in sides else None
+
+
 def run(name, plan, drive, cancelled, operator_stop, *, route_factory, ranger=False,
         transfer=None, if_needed=False, poses=None):
     """Keep one motion reservation until all stages have settled or the sequence stops."""

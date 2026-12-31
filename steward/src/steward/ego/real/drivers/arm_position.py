@@ -135,6 +135,13 @@ def record(config, directory, metadata, cancelled):
     devices = {arm['id']: arm['device'] for arm in config['arms']}
     snapshot = capture(devices, cancelled)
     entry = {'version': 1, 'robot_id': config['id'], 'model': config['model'], **metadata, **snapshot}
+    return publish(directory, entry, cancelled)
+
+
+def publish(directory, entry, cancelled):
+    """Install a complete pose without overwriting a recording or derived pose of the same name."""
+    name = entry['name']
+    path = position_path(directory, name)
     directory.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=directory, delete=False) as temp:
         temp_path = Path(temp.name)
@@ -148,7 +155,7 @@ def record(config, directory, metadata, cancelled):
             try:
                 os.link(temp_path, path)
             except FileExistsError as exc:
-                raise FileExistsError(duplicate) from exc
+                raise FileExistsError(f'姿态名称“{name}”已存在，原记录未修改，请换一个名称') from exc
         finally:
             temp_path.unlink(missing_ok=True)
     return {'state': 'succeeded', 'path': str(path), **entry}
